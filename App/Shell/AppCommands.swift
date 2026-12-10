@@ -25,6 +25,8 @@ struct AppCommands: Commands {
             item(.copyMarkdown)
         }
         CommandGroup(replacing: .saveItem) {
+            Button("Close") { NSApp.keyWindow?.performClose(nil) }
+                .keyboardShortcut("w", modifiers: .command)
             Button("Save") { Task { _ = await model.flush() } }
                 .keyboardShortcut("s", modifiers: .command)
         }
