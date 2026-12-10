@@ -110,10 +110,7 @@ final class EditorDiagnostics {
         sequence = 0
         previousIncident = nil
         eventCount = 0
-        if value {
-            deletionError = nil
-            record(.started)
-        } else { deleteCachedIncident() }
+        if value { record(.started) } else { deleteCachedIncident() }
     }
 
     func reset() {

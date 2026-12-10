@@ -102,6 +102,22 @@ import Testing
         relaunched.reset()
         #expect(relaunched.deletionError == nil)
         #expect(!FileManager.default.fileExists(atPath: file.path))
+
+        let model = AppModel(store: ChangeableStore([]), images: FakeImageStore(), defaults: defaults, editor: FakeEditor(), diagnostics: relaunched)
+        model.setDiagnosticsEnabled(true)
+        relaunched.record(.rejected, incident: EditorIncident(code: "preservation"))
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.path)
+        model.resetDiagnostics()
+        #expect(relaunched.enabled)
+        #expect(relaunched.deletionError == "Couldn’t delete recorded diagnostic activity.")
+        #expect(FileManager.default.fileExists(atPath: file.path))
+        relaunched.setEnabled(false)
+        relaunched.setEnabled(true)
+        #expect(relaunched.deletionError != nil)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
+        relaunched.reset()
+        #expect(relaunched.deletionError == nil)
+        #expect(!FileManager.default.fileExists(atPath: file.path))
     }
 
     @Test func historyAndIncidentAreBoundedAndUntrustedFieldsNeverSurvive() throws {
