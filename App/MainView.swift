@@ -107,7 +107,7 @@ struct MainView: View {
                             Text(counts.label(for: model.editorCountUnit))
                                 .font(.system(size: 11))
                                 .monospacedDigit()
-                                .foregroundStyle(.secondary)
+                                .windowLabelStyle(active: active)
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 4)
                         }

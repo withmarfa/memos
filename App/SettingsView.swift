@@ -137,10 +137,16 @@ struct SettingsView: View {
                     set: { model.setDiagnosticsEnabled($0) }
                 ))
                 .accessibilityIdentifier("recordDiagnosticActivity")
-                Button("Copy Diagnostic Report") { Task { await model.copyDiagnosticReport() } }
-                    .tint(.primary)
-                    .disabled(!model.diagnostics.reportAvailable)
-                    .accessibilityIdentifier("copyDiagnosticReport")
+                HStack {
+                    Spacer()
+                    Button("Copy Diagnostic Report") { Task { await model.copyDiagnosticReport() } }
+                        .disabled(!model.diagnostics.reportAvailable)
+                        .accessibilityIdentifier("copyDiagnosticReport")
+                    Button("Reset Diagnostics") { model.resetDiagnostics() }
+                        .disabled(!model.diagnostics.reportAvailable)
+                        .accessibilityIdentifier("resetDiagnostics")
+                }
+                .tint(.primary)
                 if let error = model.diagnostics.deletionError {
                     Text(error).foregroundStyle(.red)
                     Button("Try Again") { model.diagnostics.reset() }.tint(.primary)
@@ -148,7 +154,7 @@ struct SettingsView: View {
             } header: {
                 Text("Diagnostics")
             } footer: {
-                Text("Records editor activity on this Mac without memo contents, filenames, or file paths. Keeps the latest incident for the next launch. Copy a report to share it manually. Turning this off deletes recorded activity.")
+                Text("Records editor activity on this Mac without memo contents, filenames, or file paths. Keeps the latest incident for the next launch. Copy a report to share it manually, and reset diagnostics to start a fresh one. Turning this off deletes recorded activity.")
             }
             Section {
                 Link("Source Code", destination: URL(string: "https://github.com/withmarfa/memos")!)
