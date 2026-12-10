@@ -317,7 +317,7 @@ final class AppModel {
         editor.diagnostics = diagnostics
     }
 
-    // InkKit 0.8.1 clears its history when recording stops.
+    // InkKit clears its history when recording stops.
     func resetDiagnostics() {
         guard diagnostics.enabled else { return }
         setDiagnosticsEnabled(false)
