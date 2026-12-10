@@ -48,7 +48,6 @@ extension EnvironmentValues {
 }
 
 extension View {
-    // Secondary text that steps back further while the window is not the one in use.
     func windowLabelStyle(active: Bool) -> some View {
         foregroundStyle(active ? AnyShapeStyle(.secondary) : AnyShapeStyle(Color.secondary.opacity(0.7)))
             .animation(.easeOut(duration: 0.15), value: active)
