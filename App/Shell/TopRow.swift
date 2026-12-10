@@ -17,7 +17,7 @@ struct TopRow: View {
                         .accessibilityLabel("Favorite")
                 }
                 Text(model.title)
-                    .foregroundStyle(.secondary)
+                    .windowLabelStyle(active: active)
                     .lineLimit(1)
                     .truncationMode(.tail)
             }

@@ -61,6 +61,24 @@ import Testing
         #expect(!FileManager.default.fileExists(atPath: file.path))
     }
 
+    @Test func resetClearsRecordedHistoryAndKeepsRecordingOn() throws {
+        let (recorder, defaults, folder, name) = try fixture()
+        defer { discard(folder); defaults.removePersistentDomain(forName: name) }
+        let file = folder.appending(path: "incident.json")
+        let model = AppModel(store: ChangeableStore([]), images: FakeImageStore(), defaults: defaults, editor: FakeEditor(), diagnostics: recorder)
+        model.setDiagnosticsEnabled(true)
+        recorder.record(.rejected, incident: EditorIncident(code: "preservation"))
+        #expect(FileManager.default.fileExists(atPath: file.path))
+        let epoch = recorder.recordingEpoch
+        model.resetDiagnostics()
+        #expect(recorder.enabled)
+        #expect(defaults.bool(forKey: EditorDiagnostics.enabledKey))
+        #expect(recorder.recordingEpoch != epoch)
+        #expect(recorder.eventCount == 1)
+        #expect(recorder.report()?.contains("preservation") == false)
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+    }
+
     @Test func failedOptOutDeletionIsVisibleAndRetriedOnOffStateLaunchAndReset() throws {
         let (recorder, defaults, folder, name) = try fixture()
         defer {

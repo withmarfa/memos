@@ -318,6 +318,13 @@ final class AppModel {
         editor.diagnostics = diagnostics
     }
 
+    // The editor clears its own history only when recording stops, so it is turned off and on again.
+    func resetDiagnostics() {
+        guard diagnostics.enabled else { return }
+        setDiagnosticsEnabled(false)
+        setDiagnosticsEnabled(true)
+    }
+
     func copyDiagnosticReport(to pasteboard: NSPasteboard = .general) async {
         guard diagnostics.reportAvailable else { return }
         let epoch = diagnostics.recordingEpoch
