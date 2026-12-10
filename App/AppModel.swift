@@ -314,11 +314,10 @@ final class AppModel {
 
     func setDiagnosticsEnabled(_ enabled: Bool) {
         diagnostics.setEnabled(enabled)
-        // Assigning the same recorder does not fire the editor's property observer.
         editor.diagnostics = diagnostics
     }
 
-    // The editor clears its own history only when recording stops, so it is turned off and on again.
+    // InkKit 0.8.1 clears its history when recording stops.
     func resetDiagnostics() {
         guard diagnostics.enabled else { return }
         setDiagnosticsEnabled(false)
