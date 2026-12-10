@@ -31,6 +31,7 @@ final class MemoPanel: NSPanel {
     var onRequestClose: () async -> Bool = { true }
     private var closing = false
 
+    // NSWindow.performClose closes by clicking the close button, which calls this override again, so the close is made directly.
     override func performClose(_ sender: Any?) {
         guard !closing else { return }
         closing = true
@@ -41,7 +42,10 @@ final class MemoPanel: NSPanel {
         }
     }
 
-    private func finishClose() { super.performClose(nil) }
+    private func finishClose() {
+        if delegate?.windowShouldClose?(self) == false { return }
+        close()
+    }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if let pressed = KeyCombo(event: event), let match = keys().first(where: { $0.key == pressed }) {
