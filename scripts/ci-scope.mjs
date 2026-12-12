@@ -12,8 +12,11 @@ export function needsBuild(paths) {
   return paths.length === 0 || paths.some((path) => !inert(path))
 }
 
-export function needsRelease(paths, read = () => null) {
+// A Swift file that mentions DEBUG compiles differently in Release, so a change to one counts whether the
+// mention is in the new file or only in the old one (the last DEBUG condition removed, or the file deleted).
+export function needsRelease(paths, read = () => null, readBase = () => null) {
   if (paths.length === 0) return true
+  const debugIn = (text) => /\bDEBUG\b/.test(text ?? '')
   const release = (path) =>
     path === 'project.yml' ||
     path.startsWith('Memos.xcodeproj/') ||
@@ -26,7 +29,7 @@ export function needsRelease(paths, read = () => null) {
     path === 'scripts/upload-testflight.py' ||
     path === '.github/workflows/ci.yml' ||
     path.startsWith('.github/actions/') ||
-    (/^(App|Core)\/.*\.swift$/.test(path) && /\bDEBUG\b/.test(read(path) ?? ''))
+    (/^(App|Core)\/.*\.swift$/.test(path) && (debugIn(read(path)) || debugIn(readBase(path))))
   return paths.some(release)
 }
 
@@ -44,6 +47,20 @@ function readIfPresent(path) {
   }
 }
 
+// A revision that cannot be read throws, so the caller builds Release; a path missing from a readable
+// revision is a file the change adds, and reads as null.
+function readAt(rev) {
+  const git = (...args) => execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+  git('rev-parse', '--verify', `${rev}^{commit}`)
+  return (path) => {
+    try {
+      return git('show', `${rev}:${path}`)
+    } catch {
+      return null
+    }
+  }
+}
+
 if (
   process.argv[1] &&
   import.meta.url === pathToFileURL(process.argv[1]).href
@@ -53,12 +70,17 @@ if (
   let build = true
   let release = true
   if (EVENT === 'pull_request' && real(BASE) && HEAD) {
-    const paths = changedPaths(`${BASE}...${HEAD}`)
-    build = needsBuild(paths)
-    release = needsRelease(paths, readIfPresent)
+    try {
+      const paths = changedPaths(`${BASE}...${HEAD}`)
+      const mergeBase = execFileSync('git', ['merge-base', BASE, HEAD], { encoding: 'utf8' }).trim()
+      build = needsBuild(paths)
+      release = needsRelease(paths, readIfPresent, readAt(mergeBase))
+    } catch {
+      // A range that cannot be read leaves nothing to skip, so everything builds.
+    }
   } else if (EVENT === 'push' && real(BEFORE)) {
     try {
-      release = needsRelease(changedPaths(`${BEFORE}..HEAD`), readIfPresent)
+      release = needsRelease(changedPaths(`${BEFORE}..HEAD`), readIfPresent, readAt(BEFORE))
     } catch {
       // A rewritten history leaves no range to read, so the build runs.
     }

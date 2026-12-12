@@ -93,6 +93,14 @@ test('Swift that mentions DEBUG needs the Release build', () => {
   assert.equal(needsRelease(['Tests/Hotkeys.swift'], () => '#if DEBUG'), false)
 })
 
+test('Swift that had DEBUG before the change needs the Release build', () => {
+  const base = (path) => ({ 'App/Shell/Hotkeys.swift': '#if DEBUG\nlet a = 1\n#endif\n' })[path] ?? null
+  assert.equal(needsRelease(['App/Shell/Hotkeys.swift'], () => 'let a = 1\n', base), true)
+  assert.equal(needsRelease(['App/Shell/Hotkeys.swift'], () => null, base), true)
+  assert.equal(needsRelease(['App/Other.swift'], () => 'let a = 1\n', base), false)
+  assert.equal(needsRelease(['Tests/Hotkeys.swift'], () => 'let a = 1\n', () => '#if DEBUG'), false)
+})
+
 test('an empty diff needs the Release build', () => {
   assert.equal(needsRelease([]), true)
 })
@@ -163,6 +171,37 @@ test('a pull request reads its own diff and the checked-out Swift', () => {
     assert.equal(scope({ EVENT: 'pull_request', BASE: base, HEAD: plain }, repo), 'build=true release=false')
     const debug = commit({ 'App/A.swift': '#if DEBUG\nlet a = 3\n#endif\n' })
     assert.equal(scope({ EVENT: 'pull_request', BASE: base, HEAD: debug }, repo), 'build=true release=true')
+  } finally {
+    rmSync(repo, { recursive: true })
+  }
+})
+
+test('removing the last DEBUG condition, or deleting a file that had one, builds Release', () => {
+  const { repo, git, commit, base } = repoWith({
+    'App/A.swift': '#if DEBUG\nlet a = 1\n#endif\n',
+    'App/B.swift': '#if DEBUG\nlet b = 1\n#endif\n',
+    'App/C.swift': 'let c = 1\n',
+  })
+  try {
+    const removed = commit({ 'App/A.swift': 'let a = 1\n' })
+    assert.equal(scope({ EVENT: 'pull_request', BASE: base, HEAD: removed }, repo), 'build=true release=true')
+    assert.equal(scope({ EVENT: 'push', BEFORE: base }, repo), 'build=true release=true')
+    git('rm', '-q', 'App/B.swift')
+    git('commit', '-q', '-m', 'd')
+    const deleted = git('rev-parse', 'HEAD')
+    assert.equal(scope({ EVENT: 'pull_request', BASE: removed, HEAD: deleted }, repo), 'build=true release=true')
+    git('rm', '-q', 'App/C.swift')
+    git('commit', '-q', '-m', 'e')
+    assert.equal(scope({ EVENT: 'pull_request', BASE: deleted, HEAD: git('rev-parse', 'HEAD') }, repo), 'build=true release=false')
+  } finally {
+    rmSync(repo, { recursive: true })
+  }
+})
+
+test('a pull request whose base cannot be read builds everything', () => {
+  const { repo, base } = repoWith({ 'README.md': 'a\n' })
+  try {
+    assert.equal(scope({ EVENT: 'pull_request', BASE: 'f'.repeat(40), HEAD: base }, repo), 'build=true release=true')
   } finally {
     rmSync(repo, { recursive: true })
   }
