@@ -1396,8 +1396,8 @@ actor MarfaMemoStore: MemoStore, ImageStore {
             })
         }
         // A drain since the read, such as the follow's own, leaves its answers for the next read.
-        // forgetAnswered also forgets a refused write that carries no content, such as a delete or a tag (marfa-swift
-        // 0.0.143), so only taken writes are named: a refused one stays until it is shown and let go of.
+        // forgetAnswered also deletes a sent refused write whose kind carries no content, such as a delete or a tag
+        // (marfa-swift 0.0.143), so only a taken write is named.
         _ = try? await copy.queue.forgetAnswered(ids: writes.filter { write in
             Self.answer(write.verdict) == .taken && write.itemId.map(unkept.contains) != true
         }.map(\.id))
