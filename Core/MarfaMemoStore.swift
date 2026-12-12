@@ -308,7 +308,7 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         guard !closed else { return }
         closed = true
         placeFill?.cancel()
-        // A drain running now finishes, with the edits it finds Marfa didn't keep, before the copy closes.
+        // The drain finishes first. The store is already closed, so settling leaves an edit Marfa didn't keep in the queue.
         await driver?.hold()
         await beginTextMutation()
         endTextMutation()
@@ -444,8 +444,7 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         fillForPlace()
     }
 
-    // The driver doesn't hold back a fill asked for by name after a refused key, so the store does until a new sign-in
-    // opens it again.
+    // A named fill is not held back by the driver after a refused key, so it waits here while a sign-in is needed.
     private func fillForPlace() {
         guard hasServer, driver != nil, placeFill == nil, !closed, !frozen, connectionStatus != .needsSignIn else { return }
         placeFill = Task {
