@@ -64,11 +64,11 @@ final class Flag: Sendable {
         defer { try? FileManager.default.removeItem(at: cache) }
         fake.verdict = { $0.kind == .updateItem ? .blocked(reason: .instanceChanged) : .accepted }
         _ = try await store.update(id, markdown: "Old instance only", expecting: "Confirmed")
-        await store.drained()
+        await store.sendNow()
         await store.freeze()
         await #expect(throws: StorageError.self) { _ = try await store.localExport() }
         await store.thaw()
-        await store.drained()
+        await store.sendNow()
         let queue = try await fake.copy.queue.all()
         #expect(queue.count == 1)
         #expect(queue.first?.verdict == .blocked(reason: .instanceChanged))
@@ -111,15 +111,14 @@ final class Flag: Sendable {
             readServer.withLock { $0 = reader }
             await library.reconnectMarfa()
             let store = try #require(try await library.marfaStore())
-            await store.requestDrain()
-            await store.drained()
+            await store.sendNow()
             if reader == replacement {
                 // The missing destination stops the move after it has read all bodies. Thaw drains again.
                 await #expect(throws: StorageError.self) { _ = try await library.convert(toMarkdown: true, parent: nil) }
             } else {
                 await #expect(throws: StorageError.self) { _ = try await library.convert(toMarkdown: false) }
             }
-            await store.drained()
+            await store.sendNow()
             #expect(Set(try await store.copy.queue.all()) == initial)
             let files = (try? FileManager.default.contentsOfDirectory(atPath: cache.path)) ?? []
             #expect(!files.contains { $0.hasPrefix("replacement-read-") })
@@ -128,8 +127,7 @@ final class Flag: Sendable {
         readServer.withLock { $0 = laterCursor }
         await library.reconnectMarfa()
         let later = try #require(try await library.marfaStore())
-        await later.requestDrain()
-        await later.drained()
+        await later.sendNow()
         _ = try await library.convert(toMarkdown: false)
         let moved = try await library.list(matching: nil).map(\.markdown).sorted()
         #expect(moved == ["Old instance only", "held", "waiting"])
@@ -221,7 +219,7 @@ final class Flag: Sendable {
         fake.sendUpdate(CopyUpdate(reread: .everything, connection: .offline(MarfaFixture.offline)))
         let memo = try await store.create(markdown: "Written offline\n")
         _ = try await store.setFavorite(memo.id, true)
-        await store.drained()
+        await store.sendNow()
         #expect(try await store.list(matching: nil).map(\.markdown) == ["Written offline\n"])
         var status = await store.status()
         #expect(status.connection == .offline)
@@ -252,7 +250,7 @@ final class Flag: Sendable {
             _ = try await store.update(first.id, markdown: "First, edited\n")
         }
         #expect(elapsed < .milliseconds(600))
-        await store.drained()
+        await store.sendNow()
         #expect(await store.status().unsent == 0)
         #expect(try await store.get(first.id)?.markdown == "First, edited\n")
     }
@@ -262,7 +260,7 @@ final class Flag: Sendable {
         defer { try? FileManager.default.removeItem(at: cache) }
         fake.verdict = { _ in nil }
         _ = try await store.create(markdown: "Kept\n")
-        await store.drained()
+        await store.sendNow()
         let queued = await store.status().unsent
         #expect(queued > 0)
         fake.sendUpdate(CopyUpdate(reread: .parts(.init(queue: true)), connection: .keyRefused(
@@ -277,12 +275,12 @@ final class Flag: Sendable {
         let (store, fake, cache) = try await MarfaFixture.store()
         defer { try? FileManager.default.removeItem(at: cache) }
         let memo = try await store.create(markdown: "Shared\n")
-        await store.drained()
+        await store.sendNow()
         fake.verdict = { write in
             write.kind == .updateItem ? .conflicted(siblingId: ItemID.make(), fields: ["body"]) : .accepted
         }
         _ = try await store.update(memo.id, markdown: "Mine\n", expecting: "Shared\n")
-        await store.drained()
+        await store.sendNow()
         #expect(await store.status().problem == nil)
 
         let answer = try #require(fake.writes.last { $0.kind == .updateItem })
@@ -309,8 +307,8 @@ final class Flag: Sendable {
                 : .accepted
         }
         _ = try await store.update(id, markdown: "Open in the editor, with an unsaved edit\n")
-        await store.drained()
-        await store.drained()
+        await store.sendNow()
+        await store.sendNow()
         let memos = try await store.list(matching: nil)
         let recovered = try #require(memos.first { $0.id != id && $0.markdown == "Open in the editor, with an unsaved edit\n" })
         #expect(await store.status().problem?.hasPrefix("“Open in the editor, with an unsaved edit” was deleted in Marfa") == true)
@@ -330,31 +328,48 @@ final class Flag: Sendable {
         defer { try? FileManager.default.removeItem(at: cache) }
         let id = try #require(UUID(uuidString: seeded.id))
         let other = try await store.create(markdown: "Gone from Marfa\n")
-        await store.drained()
+        await store.sendNow()
         fake.verdict = { write in
             guard write.kind == .deleteItem else { return .accepted }
             return write.itemId == seeded.id ? .refused(MarfaFixture.gone) : .refused(Refusal(reason: "not_found", code: "not_found"))
         }
         try await store.delete(id)
         try await store.delete(other.id)
-        await store.drained()
-        await store.drained()
+        await store.sendNow()
+        await store.sendNow()
         let status = await store.status()
         #expect(status.problem == nil)
         #expect(status.stuck.isEmpty)
         #expect(status.unsent == 0)
         #expect(try await store.copy.queue.all().filter { $0.kind == .deleteItem }.isEmpty)
 
-        // A delete refused for any other reason is still told.
+        // A delete refused for any other reason is told and counted, then let go of once shown, so the memo is back.
         let kept = try await store.create(markdown: "Kept by Marfa\n")
-        await store.drained()
+        await store.sendNow()
         fake.verdict = { write in
             write.kind == .deleteItem ? .refused(Refusal(reason: "forbidden", code: "forbidden", message: "Deleting isn't allowed.")) : .accepted
         }
         try await store.delete(kept.id)
-        await store.drained()
-        #expect(await store.status().problem == "Marfa didn't accept a change: Deleting isn't allowed.")
-        #expect(await store.status().stuck == [.refused: 1])
+        await store.sendNow()
+        let refused = await store.status()
+        #expect(refused.problem == "Marfa didn't accept a change: Deleting isn't allowed.")
+        #expect(refused.stuck == [.deletes: 1])
+        #expect(refused.stuckLines == ["Marfa didn't delete 1 memo, so it's still there."])
+        await store.letGoOfShown(refused.letGoOnceShown)
+        #expect(await store.status().stuck.isEmpty)
+        #expect(try await store.copy.queue.all().isEmpty)
+        #expect(try await store.get(kept.id)?.markdown == "Kept by Marfa\n")
+
+        // One held for another instance stays counted.
+        let held = try await store.create(markdown: "Held for another instance\n")
+        await store.sendNow()
+        fake.verdict = { $0.kind == .deleteItem ? .blocked(reason: .instanceChanged) : .accepted }
+        try await store.delete(held.id)
+        await store.sendNow()
+        let otherInstance = await store.status()
+        #expect(otherInstance.stuck == [.heldForOtherInstance: 1])
+        await store.letGoOfShown(otherInstance.letGoOnceShown)
+        #expect(await store.status().stuck == [.heldForOtherInstance: 1])
     }
 
     @Test func twoMemosEditedBeforeADrainBothArrive() async throws {
@@ -362,17 +377,16 @@ final class Flag: Sendable {
         defer { try? FileManager.default.removeItem(at: cache) }
         let first = try await store.create(markdown: "One\n")
         let second = try await store.create(markdown: "Two\n")
-        await store.drained()
+        await store.sendNow()
         fake.verdict = { _ in nil }
         _ = try await store.update(first.id, markdown: "One, edited\n")
         _ = try await store.update(second.id, markdown: "Two, edited\n")
         _ = try await store.update(first.id, markdown: "One, edited twice\n")
-        await store.drained()
+        await store.sendNow()
         #expect(await store.status().unsent >= 2)
 
         fake.verdict = { _ in .accepted }
-        await store.requestDrain()
-        await store.drained()
+        await store.sendNow()
         #expect(await store.status().unsent == 0)
         let sent = fake.writes.filter { $0.kind == .updateItem }
         #expect(Set(sent.compactMap(\.itemId)) == [first.id.marfaID, second.id.marfaID])
@@ -386,7 +400,7 @@ final class Flag: Sendable {
         defer { try? FileManager.default.removeItem(at: cache) }
         fake.verdict = { _ in .refused(Refusal(reason: "validation", code: "too_large", message: "The memo is too long.")) }
         _ = try await store.create(markdown: "Too long\n")
-        await store.drained()
+        await store.sendNow()
         #expect(await store.status().problem == "Marfa didn't accept “Too long”: The memo is too long. It stays in Memos on this Mac.")
     }
 
@@ -557,12 +571,11 @@ final class Flag: Sendable {
         _ = try await store.update(id, markdown: "First edit\n")
         _ = try await store.update(id, markdown: "Second edit\n")
         _ = try await store.update(id, markdown: "Third edit\n")
-        await store.drained()
+        await store.sendNow()
 
         fake.verdict = { write in write.kind == .updateItem ? .refused(MarfaFixture.gone) : .accepted }
-        await store.requestDrain()
-        await store.drained()
-        await store.drained()
+        await store.sendNow()
+        await store.sendNow()
         let memos = try await store.list(matching: nil)
         let recovered = memos.filter { $0.id != id }
         #expect(recovered.map(\.markdown) == ["Third edit\n"])
@@ -583,20 +596,18 @@ final class Flag: Sendable {
         fake.verdict = { _ in nil }
         _ = try await store.update(id, markdown: "Typed here\n")
         _ = try await store.setFavorite(id, true)
-        await store.drained()
+        await store.sendNow()
 
         // The edit is refused and the favorite behind it goes unanswered, so the queue can't let go of the edit.
         fake.verdict = { write in write.kind == .updateItem ? .refused(MarfaFixture.gone) : nil }
         for _ in 0..<3 {
-            await store.requestDrain()
-            await store.drained()
+            await store.sendNow()
         }
         #expect(try await store.list(matching: nil).filter { $0.markdown == "Typed here\n" }.count == 1)
         #expect(try await store.textLeftBehind() == nil)
 
         fake.verdict = { _ in .accepted }
-        await store.requestDrain()
-        await store.drained()
+        await store.sendNow()
         #expect(try await store.list(matching: nil).filter { $0.markdown == "Typed here\n" }.count == 1)
         #expect(try await fake.copy.queue.all().filter { $0.kind == .updateItem }.isEmpty)
     }
@@ -610,11 +621,10 @@ final class Flag: Sendable {
         _ = try #require(try await store.get(id))
         fake.verdict = { write in write.kind == .updateItem ? held : .accepted }
         _ = try await store.update(id, markdown: "Typed here\n")
-        await store.drained()
+        await store.sendNow()
         _ = try await fake.copy.items.transition(seeded.id, to: .archived)
         for _ in 0..<3 {
-            await store.requestDrain()
-            await store.drained()
+            await store.sendNow()
         }
         #expect(try await store.list(matching: nil).map(\.markdown) == ["Typed here\n"])
         #expect(await store.status().problem == "A change to “Typed here” couldn't be sent to Marfa, so your changes are in a new memo.")
@@ -627,8 +637,7 @@ final class Flag: Sendable {
         let again = try MarfaMemoStore(copy: fake.copy, place: MarfaFixture.place(), cache: cache, hasServer: true)
         await again.start()
         for _ in 0..<3 {
-            await again.requestDrain()
-            await again.drained()
+            await again.sendNow()
         }
         #expect(try await again.list(matching: nil).map(\.markdown) == ["Typed here\n"])
         await again.freeze()
@@ -644,9 +653,8 @@ final class Flag: Sendable {
         _ = try #require(try await store.get(id))
         fake.verdict = { write in write.kind == .updateItem ? .blocked(reason: reason) : .accepted }
         _ = try await store.update(id, markdown: "Typed here\n")
-        await store.drained()
-        await store.requestDrain()
-        await store.drained()
+        await store.sendNow()
+        await store.sendNow()
         #expect(Set(try await store.list(matching: nil).map(\.markdown)) == ["Seeded\n", "Typed here\n"])
         #expect(try await store.get(id)?.markdown == "Seeded\n")
         #expect(try await fake.copy.queue.all().filter { $0.kind == .updateItem }.isEmpty)
@@ -662,7 +670,7 @@ final class Flag: Sendable {
         fake.verdict = { _ in nil }
         _ = try await store.update(id, markdown: "Refused here\n")
         _ = try await store.update(id, markdown: "Held here\n")
-        await store.drained()
+        await store.sendNow()
 
         fake.verdict = { write in
             switch write.kind == .updateItem ? Self.body(of: write) : nil {
@@ -671,9 +679,8 @@ final class Flag: Sendable {
             default: .accepted
             }
         }
-        await store.requestDrain()
-        await store.drained()
-        await store.drained()
+        await store.sendNow()
+        await store.sendNow()
         #expect(try await store.list(matching: nil).filter { $0.id != id }.map(\.markdown) == ["Held here\n"])
         #expect(try await store.get(id)?.markdown == "Seeded\n")
         let problem = await store.status().problem
@@ -752,12 +759,11 @@ final class Flag: Sendable {
         fake.verdict = { _ in nil }
         _ = try await store.update(id, markdown: "Held here\n")
         _ = try await store.update(id, markdown: "Typed after\n")
-        await store.drained()
+        await store.sendNow()
 
         // The core sends the later edit in the pass that holds the first back; here it doesn't arrive.
         fake.verdict = { write in Self.body(of: write) == "Held here\n" ? .blocked(reason: .failingAlone) : nil }
-        await store.requestDrain()
-        await store.drained()
+        await store.sendNow()
         #expect(try await fake.copy.queue.all().contains { Self.body(of: $0) == "Held here\n" })
         #expect(try await store.list(matching: nil).map(\.markdown) == ["Typed after\n"])
         let held = await store.status()
@@ -765,9 +771,8 @@ final class Flag: Sendable {
         #expect(held.stuck == [.heldBack: 1])
 
         fake.verdict = { _ in .accepted }
-        await store.requestDrain()
-        await store.drained()
-        await store.drained()
+        await store.sendNow()
+        await store.sendNow()
         #expect(try await store.list(matching: nil).map(\.markdown) == ["Typed after\n"])
         #expect(try await fake.copy.queue.all().filter { $0.kind == .updateItem }.isEmpty)
         #expect(await store.status().stuck.isEmpty)
@@ -783,11 +788,10 @@ final class Flag: Sendable {
         fake.verdict = { _ in nil }
         _ = try await store.update(id, markdown: "Held here\n")
         _ = try await store.update(id, markdown: "Typed after\n")
-        await store.drained()
+        await store.sendNow()
 
         fake.verdict = { write in Self.body(of: write) == "Held here\n" ? held : .accepted }
-        await store.requestDrain()
-        await store.drained()
+        await store.sendNow()
         #expect(try await store.list(matching: nil).map(\.markdown) == ["Typed after\n"])
         #expect(try await fake.copy.queue.all().filter { $0.kind == .updateItem }.isEmpty)
         let status = await store.status()
@@ -809,8 +813,8 @@ final class Flag: Sendable {
         fake.verdict = { write in write.kind == .updateItem ? .refused(MarfaFixture.gone) : .accepted }
         let edited = "Edited\n\n![](\(path))\n"
         _ = try await store.update(id, markdown: edited)
-        await store.drained()
-        await store.drained()
+        await store.sendNow()
+        await store.sendNow()
         #expect(try await store.list(matching: nil).contains { $0.id != id && $0.markdown == edited })
         let problem = try #require(await store.status().problem)
         #expect(problem.hasPrefix("“Edited” was deleted in Marfa, so your changes are in a new memo. Its images couldn't be added to Marfa:"))
@@ -833,13 +837,12 @@ final class Flag: Sendable {
         fake.verdict = { _ in nil }
         let memo = try await store.create(markdown: "Not sent\n")
         _ = try await store.update(memo.id, markdown: "Not sent, edited\n")
-        await store.drained()
+        await store.sendNow()
         #expect(await store.status().stuck.isEmpty)
 
         fake.verdict = { write in write.kind == .createItem && Self.body(of: write) == "Not sent\n" ? create : .accepted }
-        await store.requestDrain()
-        await store.drained()
-        await store.drained()
+        await store.sendNow()
+        await store.sendNow()
         let status = await store.status()
         #expect(status.stuck == stuck)
         #expect(status.stuckLines == lines)
@@ -855,8 +858,8 @@ final class Flag: Sendable {
         fake.verdict = { $0.kind == kind ? .blocked(reason: .instanceChanged) : .accepted }
         try await store.delete(id)
         if kind == .restoreItem { try await store.restore(id) }
-        await store.drained()
-        await store.drained()
+        await store.sendNow()
+        await store.sendNow()
         let lines = await store.status().stuckLines
         #expect(lines == ["1 change was made for another Marfa instance and won't be sent to the one now there."])
         #expect(!lines.joined().contains("keeps"))
@@ -888,90 +891,9 @@ final class Flag: Sendable {
         _ = try #require(try await store.get(id))
         fake.verdict = { write in write.kind == .updateItem ? .blocked(reason: reason) : .accepted }
         _ = try await store.update(id, markdown: "Typed here\n")
-        await store.drained()
-        await store.requestDrain()
-        await store.drained()
+        await store.sendNow()
+        await store.sendNow()
         #expect(try await store.list(matching: nil).map(\.markdown) == ["Typed here\n"])
-    }
-
-    @Test(.timeLimit(.minutes(1)))
-    func aWriteOnASpentKeyIsReleasedAtOnceAndDrainedAgain() async throws {
-        let (store, fake, cache) = try await MarfaFixture.store()
-        defer { try? FileManager.default.removeItem(at: cache) }
-        let attempts = Mutex<[String]>([])
-        fake.verdict = { write in
-            attempts.withLock { keys in
-                keys.append(write.idempotencyKey)
-                return keys.count == 1 ? .blocked(reason: .keySpent) : .accepted
-            }
-        }
-        _ = try await store.create(markdown: "On a spent key\n")
-        await store.drained()
-        let keys = attempts.withLock { $0 }
-        #expect(keys.count == 2 && Set(keys).count == 2)
-        #expect(fake.writes.first?.verdict == .accepted)
-        let status = await store.status()
-        #expect(status.stuck.isEmpty)
-        #expect(status.waiting == 0)
-        #expect(status.connection != .needsSignIn)
-    }
-
-    @Test(.timeLimit(.minutes(1)))
-    func aSecondSpentWriteDoesNotReleaseAnAlreadyRetriedWriteAgain() async throws {
-        let (store, fake, cache) = try await MarfaFixture.store()
-        defer { try? FileManager.default.removeItem(at: cache) }
-        let keys = Mutex<[String: [String]]>([:])
-        fake.verdict = { write in
-            keys.withLock { $0[write.id, default: []].append(write.idempotencyKey) }
-            return .blocked(reason: .keySpent)
-        }
-        for body in ["First", "Second"] {
-            _ = try await store.create(markdown: body)
-            await store.drained()
-        }
-        let attempts = keys.withLock { $0 }
-        #expect(attempts.count == 2)
-        #expect(attempts.values.allSatisfy { $0.count == 2 && Set($0).count == 2 })
-    }
-
-    @Test func aWriteReclassifiedAfterTheSpentKeyReadKeepsItsHoldAndItsRetry() async throws {
-        let fake = WorkingCopy.fake(items: [], itemTypes: [try await MarfaFixture.noteType()])
-        fake.verdict = { _ in .blocked(reason: .keySpent) }
-        _ = try await fake.copy.items.create(Draft(type: MarfaPlace.noteType, properties: ["body": .string("Draft")],
-                                                   tier: .library, id: ItemID.make()))
-        _ = try await fake.copy.queue.drain()
-        let id = try #require(fake.writes.first?.id)
-        var calls = MarfaMemoStore.CopyCalls.copy
-        let changed = Mutex(false)
-        calls.spentKeyCandidates = { copy in
-            let snapshot = try await copy.queue.all()
-            let first = changed.withLock { seen in
-                defer { seen = true }
-                return !seen
-            }
-            if first {
-                _ = try await copy.queue.release(id)
-                fake.verdict = { _ in .blocked(reason: .instanceChanged) }
-                _ = try await copy.queue.drain()
-            }
-            return snapshot
-        }
-        let cache = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: cache) }
-        let store = try MarfaMemoStore(copy: fake.copy, place: MarfaFixture.place(), cache: cache, hasServer: true, calls: calls)
-        await store.holdDrains(true)
-        await store.start()
-        #expect(fake.writes.first?.verdict == .blocked(reason: .instanceChanged))
-        // The owner deliberately releases this hold. When that attempt spends its key, the automatic retry is still due.
-        _ = try await fake.copy.queue.release(id)
-        fake.verdict = { _ in .blocked(reason: .keySpent) }
-        _ = try await fake.copy.queue.drain()
-        fake.verdict = { _ in .accepted }
-        await store.holdDrains(false)
-        await store.requestDrain()
-        await store.drained()
-        #expect(fake.writes.first?.verdict == .accepted)
-        await store.close()
     }
 
     @Test(.timeLimit(.minutes(1)))
@@ -987,7 +909,7 @@ final class Flag: Sendable {
         defer { try? FileManager.default.removeItem(at: cache) }
         let store = try MarfaMemoStore(copy: fake.copy, place: MarfaFixture.place(), cache: cache, hasServer: true)
         await store.start()
-        await store.drained()
+        await store.sendNow()
         #expect(fake.writes.first?.verdict == .accepted)
         #expect(fake.writes.first?.idempotencyKey != firstKey)
         #expect(await store.status().stuck.isEmpty)
@@ -1003,7 +925,7 @@ final class Flag: Sendable {
             fake.verdict = { write in write.kind == .updateItem ? .refused(MarfaFixture.gone) : .accepted }
             let edited = "Edited \(round)\n"
             #expect(try await store.update(id, markdown: edited, expecting: "Seeded\n").markdown == edited, "round \(round)")
-            await store.drained()
+            await store.sendNow()
 
             // The create is refused the moment the edit is queued, so the refusal lands while the update returns.
             let editQueued = Flag()
@@ -1022,7 +944,7 @@ final class Flag: Sendable {
             } catch StorageError.conflict {
                 Issue.record("round \(round): the memo's own text counted as changed elsewhere")
             }
-            await store.drained()
+            await store.sendNow()
             await store.close()
         }
     }
@@ -1034,14 +956,14 @@ final class Flag: Sendable {
         fake.sendUpdate(CopyUpdate(reread: .everything, connection: .offline(MarfaFixture.offline)))
         try await waitUntil { await store.status().connection == .offline }
         _ = try await store.create(markdown: "Written offline\n")
-        await store.drained()
+        await store.sendNow()
         await store.freeze()
 
         fake.verdict = { _ in .accepted }
         fake.sendUpdate(CopyUpdate(reread: .everything, connection: .following))
-        await store.requestDrain()
+        await store.sendNow()
         try await Task.sleep(for: .milliseconds(300))
-        await store.drained()
+        await store.sendNow()
         #expect(fake.writes.allSatisfy { $0.verdict == nil })
 
         await store.thaw()
@@ -1057,7 +979,7 @@ final class Flag: Sendable {
         _ = try #require(try await store.get(id))
         fake.verdict = { _ in nil }
         _ = try await store.update(id, markdown: "Edited, then frozen\n")
-        await store.drained()
+        await store.sendNow()
         await store.freeze()
         #expect(try await store.textLeftBehind() == nil)
 
@@ -1100,11 +1022,10 @@ final class Flag: Sendable {
         _ = try #require(try await store.get(id))
         fake.verdict = { _ in nil }
         _ = try await store.update(id, markdown: "Edited, then frozen\n")
-        await store.drained()
+        await store.sendNow()
         await store.freeze()
         fake.verdict = { write in write.kind == .updateItem ? .refused(MarfaFixture.gone) : .accepted }
-        await store.requestDrain()
-        await store.drained()
+        await store.sendNow()
         #expect(try await store.allMemos().map(\.id) == [id])
 
         await store.thaw()
@@ -1332,10 +1253,9 @@ final class Flag: Sendable {
         try await Task.sleep(for: .milliseconds(5))
         _ = try await store.update(memo.id, markdown: "Refused, edited\n")
         _ = try await store.setFavorite(memo.id, true)
-        await store.drained()
+        await store.sendNow()
         fake.verdict = { write in write.kind == .createItem ? .refused(refusal) : .accepted }
-        await store.requestDrain()
-        await store.drained()
+        await store.sendNow()
         return (store, fake, cache, memo.id)
     }
 
@@ -1366,7 +1286,7 @@ final class Flag: Sendable {
         fake.verdict = { _ in .accepted }
         let saved = try await store.update(id, markdown: "Short enough\n", expecting: "Refused, edited\n")
         #expect(saved.id == id && saved.markdown == "Short enough\n" && saved.favorite)
-        await store.drained()
+        await store.sendNow()
         #expect(await store.notSent(id) == nil)
         #expect(try await store.list(matching: nil).map(\.markdown) == ["Short enough\n"])
         #expect(try await fake.copy.items.get(id.marfaID)?.properties["body"]?.string == "Short enough\n")
@@ -1379,7 +1299,7 @@ final class Flag: Sendable {
         }
         otherFake.verdict = { _ in .accepted }
         _ = try await other.setFavorite(otherID, false)
-        await other.drained()
+        await other.sendNow()
         #expect(try await other.list(matching: nil).map { [$0.markdown, "\($0.favorite)"] } == [["Refused, edited\n", "false"]])
         #expect(await other.notSent(otherID) == nil)
     }
@@ -1415,7 +1335,7 @@ final class Flag: Sendable {
         #expect(try await store.trashed().isEmpty)
         #expect(try await fake.copy.queue.all().filter { $0.kind == .restoreItem }.map(\.itemId) == [id.marfaID, oldID.marfaID])
         await store.holdDrains(false)
-        await store.drained()
+        await store.sendNow()
         await #expect(throws: StorageError.self) { try await store.deletePermanently(id) }
         await store.close()
     }
@@ -1437,7 +1357,7 @@ final class Flag: Sendable {
         defer { try? FileManager.default.removeItem(at: cache) }
         fake.verdict = { $0.kind == .restoreItem ? .refused(Refusal(reason: "not_found", code: "item_not_found", message: "Gone.")) : .accepted }
         try await store.restore(try #require(UUID(uuidString: old.id)))
-        await store.drained()
+        await store.sendNow()
         #expect(await store.status().problem != nil)
         #expect(try await !fake.copy.queue.all().contains { $0.kind == .restoreItem })
         await store.close()
@@ -1469,8 +1389,8 @@ final class Flag: Sendable {
             }
         }
         _ = try await store.update(id, markdown: "Edited before the delete\n")
-        await store.drained()
-        await store.drained()
+        await store.sendNow()
+        await store.sendNow()
         let recovered = try #require(try await store.list(matching: nil).first { $0.markdown == "Edited before the delete\n" })
         #expect(recovered.id != id)
         #expect(await store.notSent(recovered.id)?.contains("The memo is too long") == true)
@@ -1506,7 +1426,7 @@ final class Flag: Sendable {
         defer { try? FileManager.default.removeItem(at: cache) }
         fake.verdict = { _ in .blocked(reason: .instanceChanged) }
         _ = try await store.update(id, markdown: "Old instance only\n", expecting: "Confirmed\n")
-        await store.drained()
+        await store.sendNow()
         await store.freeze()
         let export = try await store.localExport()
         #expect(Set(export.memos.map(\.markdown)) == ["Confirmed\n", "Old instance only\n"])
@@ -1523,7 +1443,7 @@ final class Flag: Sendable {
         defer { try? FileManager.default.removeItem(at: cache) }
         fake.verdict = { _ in .blocked(reason: .instanceChanged) }
         _ = try await store.update(id, markdown: "Old instance only\n", expecting: "Confirmed\n")
-        await store.drained()
+        await store.sendNow()
         await store.freeze()
         await #expect(throws: StorageError.self) { _ = try await store.localExport() }
         await store.thaw()
@@ -1550,13 +1470,12 @@ final class Flag: Sendable {
         _ = try await fake.copy.items.updateAsRead(seeded.id, Edit(properties: ["body": .string("Confirmed\n")],
                                                                     replaceProperties: true, baseVersion: row.version))
         await store.holdDrains(false)
-        await store.requestDrain()
+        await store.sendNow()
         // A later drain's own report may replace the problem, so it is read after each one.
         let expected = "Marfa went back to an earlier point and put back an older text of “Typed here”, so your changes are in a new memo."
         var seen: [String] = []
         for _ in 0..<20 where !seen.contains(expected) {
-            await store.requestDrain()
-            await store.drained()
+            await store.sendNow()
             if let problem = await store.status().problem { seen.append(problem) }
         }
         #expect(seen.contains(expected), "\(seen)")
@@ -1572,13 +1491,13 @@ final class Flag: Sendable {
         _ = try #require(try await store.get(id))
         fake.verdict = { write in write.kind == .addTag ? .blocked(reason: .instanceChanged) : .accepted }
         _ = try await store.setFavorite(id, true)
-        await store.drained()
+        await store.sendNow()
         fake.verdict = { write in
             write.kind == .updateItem ? .refused(MarfaFixture.gone) : (write.kind == .addTag ? .blocked(reason: .instanceChanged) : .accepted)
         }
         _ = try await store.update(id, markdown: "Typed after the hold\n", expecting: "Confirmed\n")
-        await store.drained()
-        await store.drained()
+        await store.sendNow()
+        await store.sendNow()
         #expect(try await store.list(matching: nil).contains { $0.id != id && $0.markdown == "Typed after the hold\n" })
         #expect(await store.status().problem?.hasSuffix("so your changes are in a new memo.") == true)
         // The held tag write is no text for another instance.
@@ -1597,12 +1516,12 @@ final class Flag: Sendable {
         _ = try #require(try await store.get(id))
         fake.verdict = { _ in .blocked(reason: .instanceChanged) }
         _ = try await store.update(id, markdown: "Old instance only\n", expecting: "Confirmed\n")
-        await store.drained()
+        await store.sendNow()
         let held = try #require(try await fake.copy.queue.all().first)
         fake.verdict = { write in write.id == held.id ? .blocked(reason: .instanceChanged) : .refused(MarfaFixture.gone) }
         _ = try await store.update(id, markdown: "Typed after the hold\n", expecting: "Old instance only\n")
-        await store.drained()
-        await store.drained()
+        await store.sendNow()
+        await store.sendNow()
         #expect(try await store.list(matching: nil).contains { $0.id != id && $0.markdown == "Typed after the hold\n" })
         // Only the held write is for the other instance, and it stays queued.
         #expect(try await fake.copy.queue.all().contains { $0.id == held.id })
@@ -1631,15 +1550,14 @@ final class Flag: Sendable {
         _ = try await fake.copy.items.updateAsRead(seeded.id, Edit(properties: ["body": .string("Confirmed\n")],
                                                                     replaceProperties: true, baseVersion: row.version))
         await store.holdDrains(false)
-        await store.requestDrain()
-        await store.drained()
-        await store.drained()
+        await store.sendNow()
+        await store.sendNow()
         let kept = try #require(try await store.list(matching: nil).first { $0.id != id && $0.markdown == "Typed here\n" })
         await store.freeze()
         #expect(try await store.textLeftBehind() == nil)
         await store.thaw()
         try await store.delete(kept.id)
-        await store.drained()
+        await store.sendNow()
         await store.freeze()
         #expect(try await store.textLeftBehind() == nil)
         await store.thaw()
@@ -1654,7 +1572,7 @@ final class Flag: Sendable {
         let id = try #require(UUID(uuidString: accepted.id))
         fake.verdict = { $0.kind == .addTag ? .refused(Refusal(reason: "validation", code: "invalid_tag", message: "Tags can't change.")) : .accepted }
         _ = try await store.setFavorite(id, true)
-        await store.drained()
+        await store.sendNow()
         let status = await store.status()
         #expect(status.stuck == [.tagsOrImages: 1])
         #expect(status.stuckLines == ["Marfa doesn't have 1 change to a memo's tags or images."])
@@ -1675,7 +1593,7 @@ final class Flag: Sendable {
         let id = try #require(UUID(uuidString: accepted.id))
         fake.verdict = { $0.kind == .addTag ? .blocked(reason: .failingAlone) : .accepted }
         _ = try await store.setFavorite(id, true)
-        await store.drained()
+        await store.sendNow()
         #expect(await store.status().stuck == [.tagsOrImages: 1])
         #expect(try await store.get(id)?.favorite == false)
         #expect(try await store.list(matching: nil).first?.favorite == false)
@@ -1692,7 +1610,7 @@ final class Flag: Sendable {
         let id = try #require(UUID(uuidString: accepted.id))
         fake.verdict = { $0.kind == .addTag ? .blocked(reason: .instanceChanged) : .accepted }
         _ = try await store.setFavorite(id, true)
-        await store.drained()
+        await store.sendNow()
         let status = await store.status()
         #expect(status.stuck == [.tagsOrImages: 1])
         #expect(status.stuckLines == ["Marfa doesn't have 1 change to a memo's tags or images."])

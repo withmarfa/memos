@@ -37,7 +37,7 @@ import Testing
         let (store, _, cache) = try await MarfaFixture.store()
         defer { try? FileManager.default.removeItem(at: cache) }
         let memo = try await store.create(markdown: "Sent before\n")
-        await store.drained()
+        await store.sendNow()
         await store.holdDrains(true)
         try await store.delete(memo.id)
         await store.freeze()

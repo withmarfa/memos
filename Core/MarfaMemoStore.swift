@@ -77,7 +77,7 @@ struct MarfaStatus: Equatable, Sendable {
 
     // Declaration order is the order Settings lists them.
     enum Stuck: CaseIterable, Sendable {
-        case refused, tagsOrImages, heldBack, heldForOtherInstance, signIn
+        case refused, tagsOrImages, deletes, heldBack, heldForOtherInstance, signIn
     }
 
     var connection: Connection
@@ -102,6 +102,10 @@ struct MarfaStatus: Equatable, Sendable {
             case .tagsOrImages: one
                 ? "Marfa doesn't have 1 change to a memo's tags or images."
                 : "Marfa doesn't have \(changes) to memos' tags or images."
+            // A refused or held delete is let go of once Settings has shown it, so the memo shows as Marfa holds it.
+            case .deletes: one
+                ? "Marfa didn't delete 1 memo, so it's still there."
+                : "Marfa didn't delete \(count) memos, so they're still there."
             // Memos never releases a held write. A held edit becomes a memo of its own; a held new memo stays as it is.
             case .heldBack: "\(changes) couldn't be sent to Marfa. Memos keeps \(one ? "its" : "their") text on this Mac."
             // A delete or restore made for another instance holds no text, and never reaches the one now there.
@@ -153,11 +157,11 @@ private final class RefreshGate: Sendable {
 }
 
 actor MarfaMemoStore: MemoStore, ImageStore {
+    typealias Hydrate = @Sendable (CopyHydration) async throws -> Void
+
     struct CopyCalls: Sendable {
         var sliceTier: @Sendable (WorkingCopy) async throws -> SliceTier?
-        var fill: @Sendable (WorkingCopy, MarfaPlace, MarfaPlace.Tier) async throws -> Void
-        var spentKeyCandidates: @Sendable (WorkingCopy) async throws -> [QueuedWrite] = { try await $0.queue.all() }
-        var wait: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+        var fill: @Sendable (Hydrate, CopyHydration) async throws -> Void
 
         var bin: @Sendable (WorkingCopy, String?) async throws -> BinPage = {
             try await $0.items.bin(type: MarfaPlace.noteType, after: $1, limit: 100)
@@ -178,11 +182,7 @@ actor MarfaMemoStore: MemoStore, ImageStore {
             }
         }
 
-        static let copy = CopyCalls(
-            sliceTier: { try await $0.status().sliceTier },
-            fill: { copy, place, tier in
-                _ = try await copy.hydrate(types: place.sliceTypes, tier: SliceTier(tier.marfa), edgeTypes: place.sliceEdgeTypes)
-            })
+        static let copy = CopyCalls(sliceTier: { try await $0.status().sliceTier }, fill: { try await $0($1) })
     }
 
     struct ReplacementRead: Sendable {
@@ -195,6 +195,9 @@ actor MarfaMemoStore: MemoStore, ImageStore {
     nonisolated var place: MarfaPlace { current.withLock { $0 } }
     private nonisolated let current: Mutex<MarfaPlace>
     nonisolated let copy: WorkingCopy
+    // Made at `start`, so a conversion's writes wait in the queue until the move is committed.
+    private var driver: CopyDriver?
+    private var heldForFreeze = false
     private let cache: URL
     private let hasServer: Bool
     private let server: Server?
@@ -203,21 +206,13 @@ actor MarfaMemoStore: MemoStore, ImageStore {
     private var connection: CopyConnection = .local
     private var filling = false
     private var keyRefused = false
-    // A conformant server can't spend the fresh key, so a write blocked on a spent key again is left for the next open
-    // rather than released in a loop.
-    private var releasedFromSpentKeys: Set<String> = []
     private var following: Task<Void, Never>?
-    private var hydrating: Task<Void, Never>?
-    private var fillWait: Task<Void, Never>?
-    private var fillFailures = 0
-    private var draining: Task<Void, Never>?
-    private var drainAgain = false
-    private var drainsHeld = false
-    private var drainAsked = false
+    private var counting: Task<Void, Never>?
+    private var placeFill: Task<Void, Never>?
     private var unsent = 0
     private var waiting = 0
     private var stuck: [MarfaStatus.Stuck: Int] = [:]
-    private var tagOrImageWrites: Set<String> = []
+    private var shownThenLetGo: Set<String> = []
     private var favoriteNotSaved: [String: Bool] = [:]
     // Test hooks, nil in the app.
     private var refreshPause: (@Sendable () async -> Void)?
@@ -265,15 +260,32 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         return try MarfaMemoStore(copy: copy, place: place, cache: cache, hasServer: server != nil, server: server)
     }
 
+    // The app clears answered writes itself, in `keepLostEdits`, so a relaunch finds every answer it hasn't read yet.
     func start() async {
-        guard following == nil, !closed else { return }
-        if await releaseSpentKeys() { requestDrain() }
+        guard driver == nil, !closed else { return }
+        let driver = CopyDriver(copy: copy, hydrating: hydration(for: place.tier), answeredWrites: .clearedByApp,
+                                afterDrain: { [weak self] report in await self?.settle(report) })
+        self.driver = driver
+        // Without a server nothing can be sent or filled, so the driver stays held and the queue keeps every write.
+        if !hasServer { await driver.hold() }
+        if frozen {
+            await driver.hold()
+            heldForFreeze = true
+        }
         await refreshUnsent()
         follow()
+        let changes = driver.countChanges()
+        counting = Task { [weak self] in
+            for await _ in changes { await self?.countsChanged() }
+        }
+        // The driver releases a write left on a spent key only after a drain of its own.
+        if hasServer, (try? await copy.queue.all())?.contains(where: Self.onSpentKey) == true {
+            Task { await driver.sendNow() }
+        }
         await restore()
     }
 
-    // Holding an `updates()` sequence makes the copy follow the server and drain by itself (marfa-swift 0.0.113, `WorkingCopy.updates`).
+    // The driver follows the server; this sequence is read only for the connection and for what the window shows.
     private func follow() {
         let updates = copy.updates()
         following = Task {
@@ -281,45 +293,68 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         }
     }
 
+    private func unfollow() async {
+        following?.cancel()
+        await following?.value
+        following = nil
+    }
+
+    private func countsChanged() async {
+        await refreshUnsent()
+        notify()
+    }
+
     func close() async {
         guard !closed else { return }
         closed = true
-        hydrating?.cancel()
-        endFillWait()
-        await draining?.value
+        placeFill?.cancel()
+        // A drain running now finishes, with the edits it finds Marfa didn't keep, before the copy closes.
+        await driver?.hold()
         await beginTextMutation()
         endTextMutation()
-        await copy.close()
-        await following?.value
+        if let driver { await driver.close() } else { await copy.close() }
+        await unfollow()
+        counting?.cancel()
         for listener in listeners.values { listener.finish() }
         listeners.removeAll()
+    }
+
+    static let unseenChanges = StorageError.invalid(
+        "Memos has changes for Marfa you haven't seen yet, so it didn't sign out. Sign out again to see them.")
+
+    // Asks the driver to close for a sign-out that leaves the copy for the library to remove. It goes on only while the
+    // queue holds the writes shown; the library then checks them in full against the closed copy, and removes it.
+    // `savingText` runs while the driver takes writes, so text being typed reaches the queue before it is read.
+    func closeForSignOut(showing unsent: UnsentWrites, savingText: @escaping @Sendable () async throws -> Void) async throws {
+        guard let driver, !closed else {
+            await close()
+            return
+        }
+        // A drain running now ends, with its settling, before the queue is read.
+        await driver.hold()
+        let shown = Set(unsent.writes.map(\.id))
+        let result: CopyDriver.SignOutResult
+        do {
+            result = try await driver.signOut(store: URL(fileURLWithPath: place.store), using: nil, removingStore: false,
+                                              savingTextWith: savingText) { question in
+                Set(question.writes.map(\.id)) == shown ? .keepStore : .cancel
+            }
+        } catch {
+            driver.resume()
+            throw error
+        }
+        guard result != .canceled else {
+            driver.resume()
+            throw Self.unseenChanges
+        }
+        await close()
     }
 
     // MARK: Status and change events
 
     func status() -> MarfaStatus {
         MarfaStatus(connection: connectionStatus, unsent: unsent, waiting: waiting, problem: problem, stuck: stuck,
-                    restoring: restoring ? place.tier : nil, letGoOnceShown: tagOrImageWrites)
-    }
-
-    // A spent key is answered only for another request or with a refusal kept under another contract version, so it holds
-    // an answer that applied none of the write and a fresh key can't apply it twice (queue-and-verdicts/release-fresh-key).
-    private func releaseSpentKeys() async -> Bool {
-        guard hasServer, !closed, let writes = try? await calls.spentKeyCandidates(copy) else { return false }
-        var released = false
-        for write in writes where Self.onSpentKey(write) && releasedFromSpentKeys.insert(write.id).inserted {
-            do {
-                if try await copy.queue.release(write.id, ifBlockedFor: .keySpent) {
-                    released = true
-                } else {
-                    releasedFromSpentKeys.remove(write.id)
-                }
-            } catch {
-                releasedFromSpentKeys.remove(write.id)
-                problem = "Memos couldn't send changes to Marfa again: \(error.localizedDescription)"
-            }
-        }
-        return released
+                    restoring: restoring ? place.tier : nil, letGoOnceShown: shownThenLetGo)
     }
 
     private static func onSpentKey(_ write: QueuedWrite) -> Bool {
@@ -376,74 +411,24 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         filling = update.fill != nil
         if case .following = update.connection { keyRefused = false }
         if case .keyRefused = update.connection { keyRefused = true }
-        if case .needsHydration = update.connection { hydrate() }
         if update.connection == .following, before.0 != .following {
-            requestDrain()
-            if restoring {
-                endFillWait()
-                hydrate()
-            }
+            if hasServer, let driver { Task { await driver.sendNow() } }
+            if restoring { fillForPlace() }
         }
-        if case .parts(let parts) = update.reread, parts.queue {
-            if await releaseSpentKeys() { requestDrain() }
-            await refreshUnsent()
+        if restoring, !filling, placeFill == nil, update.connection == .following, await sliceIsRight() {
+            restoring = false
+            notify()
         }
+        if case .parts(let parts) = update.reread, parts.queue { await refreshUnsent() }
         if (connectionStatus, filling) != before || (!filling && !update.reread.isEmpty) { notify() }
     }
 
-    // Asking again can't clear a refused key; only a new sign-in, which opens the store again, does. The core can still ask
-    // for a hydration after the refusal, so the store holds this itself.
-    private func hydrate() {
-        guard hasServer, hydrating == nil, fillWait == nil, !keyRefused, !closed, !frozen else { return }
-        hydrating = Task {
-            var failed = false
-            var wait: Duration?
-            do {
-                try await fillCopy(tier: place.tier)
-                fillFailures = 0
-            } catch {
-                failed = true
-                marfaLog.error("hydration: \(error.localizedDescription, privacy: .public)")
-                if (error as? MarfaError)?.isKeyRefusal == true {
-                    keyRefused = true
-                } else {
-                    fillFailures += 1
-                    wait = Self.fillDelay(after: fillFailures)
-                }
-            }
-            hydrating = nil
-            if let wait { holdFills(for: wait) }
-            if restoring, await sliceIsRight() {
-                restoring = false
-                notify()
-            } else if failed {
-                notify()
-            }
-        }
-    }
-
-    static func fillDelay(after failures: Int) -> Duration {
-        min(.seconds(1 << min(max(failures, 1) - 1, 9)), .seconds(300))
-    }
-
-    private func holdFills(for delay: Duration) {
-        guard !closed else { return }
-        let wait = calls.wait
-        fillWait = Task {
-            do { try await wait(delay) } catch { return }
-            guard !Task.isCancelled else { return }
-            fillWait = nil
-            if case .needsHydration = connection { hydrate() } else if restoring { hydrate() }
-        }
-    }
-
-    private func endFillWait() {
-        fillWait?.cancel()
-        fillWait = nil
+    private func hydration(for tier: MarfaPlace.Tier) -> CopyHydration {
+        CopyHydration(types: place.sliceTypes, tier: SliceTier(tier.marfa), edgeTypes: place.sliceEdgeTypes)
     }
 
     // The core writes the tier in the step that clears the slice, so after a failed fill it names the tier that fill was
-    // for. A copy never filled holds no tier, and the follow asks for its first fill itself.
+    // for. A copy never filled holds no tier, and the driver asks for its first fill itself.
     private func sliceIsRight() async -> Bool {
         guard let tier = try? await calls.sliceTier(copy) else { return true }
         return tier == SliceTier(place.marfaTier)
@@ -456,15 +441,30 @@ actor MarfaMemoStore: MemoStore, ImageStore {
             restoring = true
             notify()
         }
-        hydrate()
+        fillForPlace()
+    }
+
+    // The driver doesn't hold back a fill asked for by name after a refused key, so the store does until a new sign-in
+    // opens it again.
+    private func fillForPlace() {
+        guard hasServer, driver != nil, placeFill == nil, !closed, !frozen, connectionStatus != .needsSignIn else { return }
+        placeFill = Task {
+            do {
+                try await fillCopy(tier: place.tier)
+            } catch {
+                marfaLog.error("hydration: \(error.localizedDescription, privacy: .public)")
+                if (error as? MarfaError)?.isKeyRefusal == true { keyRefused = true }
+            }
+            placeFill = nil
+            if restoring, await sliceIsRight() { restoring = false }
+            notify()
+        }
     }
 
     func repair() async throws {
         try writable()
-        // The person asks, so a wait after a failure doesn't hold this try back.
-        endFillWait()
         await restore()
-        await hydrating?.value
+        await placeFill?.value
         guard restoring else { return }
         let words = switch connectionStatus {
         case .offline: "Memos can't reach Marfa right now."
@@ -506,20 +506,17 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         case .connecting: "Memos is still getting your memos from Marfa. Try again in a moment."
         case .stopped: "Marfa has stopped sending to this Mac, so where memos are kept can't change now."
         }
-        if words == nil, hydrating != nil { words = "Memos is still getting your memos from Marfa. Try again in a moment." }
+        if words == nil, placeFill != nil { words = "Memos is still getting your memos from Marfa. Try again in a moment." }
         if let words { throw StorageError.invalid("\(words) Nothing has changed.") }
         do {
             try await fillCopy(tier: tier)
-            fillFailures = 0
-            endFillWait()
         } catch {
             let refused = (error as? MarfaError)?.isKeyRefusal == true
             if refused { keyRefused = true }
             let started = !(await sliceIsRight())
             if started {
                 restoring = true
-                endFillWait()
-                hydrate()
+                fillForPlace()
             }
             if started || refused { notify() }
             let tail = started
@@ -532,9 +529,16 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         }
     }
 
-    // A full hydration can adopt a replacement instance. Keep it outside every read-and-recover operation.
+    // A full hydration can adopt a replacement instance. Keep it outside every read-and-recover operation. Before `start`,
+    // as in a move into Marfa, the copy is filled directly.
     private func fillCopy(tier: MarfaPlace.Tier) async throws {
-        try await withWritableText { try await calls.fill(copy, place, tier) }
+        let copy = copy
+        let hydrate: Hydrate = if let driver {
+            { try await driver.hydrate($0) }
+        } else {
+            { _ = try await copy.hydrate(types: $0.types, tier: $0.tier, edgeTypes: $0.edgeTypes) }
+        }
+        try await withWritableText { try await calls.fill(hydrate, hydration(for: tier)) }
     }
 
     // MARK: A copy that can't answer
@@ -544,10 +548,15 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         case .needsSignIn: "Sign in to Marfa again to see and save your memos. In Settings, open Storage and choose Sign In Again."
         case .offline: "Memos can't reach Marfa to get your memos. It tries again when you're online."
         case .following, .connecting, .stopped:
-            fillFailures > 0 ? "Memos couldn't get your memos from Marfa. It will try again."
+            fillFailed ? "Memos couldn't get your memos from Marfa. It will try again."
                 : "Memos is still getting your memos from Marfa. Try again in a moment."
         }
         return .unavailable(words)
+    }
+
+    // The copy names the last fill's failure while it still needs a fill.
+    private var fillFailed: Bool {
+        if case .needsHydration(_?) = connection { true } else { false }
     }
 
     private func readable<T>(_ operation: () async throws -> T) async throws -> T {
@@ -724,7 +733,7 @@ actor MarfaMemoStore: MemoStore, ImageStore {
             observed[id] = markdown
             return try await queuedMemo(id, markdown: markdown, favorite: false)
         }
-        await publishCountThenDrain()
+        await refreshUnsent()
         return memo
     }
 
@@ -738,9 +747,10 @@ actor MarfaMemoStore: MemoStore, ImageStore {
     private func queueItem(_ markdown: String, favorite: Bool, createdAt: Date, id given: UUID?) async throws -> UUID {
         let created = MemoFile.canonicalDate(createdAt)
         let id = given ?? UUID.memoID(at: created)
-        _ = try await copy.items.create(Draft(type: MarfaPlace.noteType, properties: Self.properties(markdown),
-                                              tags: place.tags + (favorite ? [MarfaPlace.favoriteTag] : []),
-                                              tier: place.marfaTier, id: id.marfaID, occurredAt: ItemDate.instant(created)))
+        let draft = Draft(type: MarfaPlace.noteType, properties: Self.properties(markdown),
+                          tags: place.tags + (favorite ? [MarfaPlace.favoriteTag] : []),
+                          tier: place.marfaTier, id: id.marfaID, occurredAt: ItemDate.instant(created))
+        _ = try await send { try await $0.items.create(draft) }
         return id
     }
 
@@ -792,12 +802,13 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         }
         // A drain or the follow may move the row on before this lands; the edit goes on the version read, and Marfa
         // keeps both texts if its own changed since, where the type's merge policy keeps both copies of `body`.
-        _ = try await copy.items.updateAsRead(id.marfaID, Edit(properties: Self.edit(markdown, of: item), baseVersion: item.version))
+        let edit = Edit(properties: Self.edit(markdown, of: item), baseVersion: item.version)
+        _ = try await send { try await $0.items.updateAsRead(id.marfaID, edit) }
         let added = ImageReference.references(in: markdown).subtracting(ImageReference.references(in: current.markdown))
         try await attachQueued(added, to: id)
         observed[id] = markdown
         let memo = try await queuedMemo(id, markdown: markdown, favorite: current.favorite)
-        await publishCountThenDrain()
+        await refreshUnsent()
         return memo
     }
 
@@ -823,10 +834,10 @@ actor MarfaMemoStore: MemoStore, ImageStore {
             item = again
         }
         let tagged = item.tags.contains(MarfaPlace.favoriteTag)
-        if favorite, !tagged { _ = try await copy.tags.add(MarfaPlace.favoriteTag, to: id.marfaID) }
-        if !favorite, tagged { _ = try await copy.tags.remove(MarfaPlace.favoriteTag, from: id.marfaID) }
+        if favorite, !tagged { _ = try await send { try await $0.tags.add(MarfaPlace.favoriteTag, to: id.marfaID) } }
+        if !favorite, tagged { _ = try await send { try await $0.tags.remove(MarfaPlace.favoriteTag, from: id.marfaID) } }
         let memo = try await queuedMemo(id, markdown: item.properties["body"]?.string ?? "", favorite: favorite)
-        await publishCountThenDrain()
+        await refreshUnsent()
         return memo
     }
 
@@ -850,9 +861,9 @@ actor MarfaMemoStore: MemoStore, ImageStore {
             notify()
             return
         }
-        _ = try await copy.items.delete(id.marfaID)
+        _ = try await send { try await $0.items.delete(id.marfaID) }
         observed[id] = nil
-        await publishCountThenDrain()
+        await refreshUnsent()
     }
 
     // MARK: Trash
@@ -893,9 +904,9 @@ actor MarfaMemoStore: MemoStore, ImageStore {
 
     func restore(_ id: Memo.ID) async throws {
         try await withWritableText {
-            _ = try await copy.items.restore(id.marfaID)
+            _ = try await send { try await $0.items.restore(id.marfaID) }
             observed[id] = nil
-            await publishCountThenDrain()
+            await refreshUnsent()
         }
         notify()
     }
@@ -930,22 +941,27 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         return try await readable(operation)
     }
 
-    // Writes are refused while a conversion reads the memos, and the follow is let go, since a followed copy drains by
+    // Writes are refused while a conversion reads the memos, and both follows are let go, since a followed copy drains by
     // itself. A drain already running finishes first, and an edit it finds Marfa didn't keep becomes a new memo before the read.
     func freeze() async {
         frozen = true
-        endFillWait()
-        following?.cancel()
-        await following?.value
-        following = nil
-        await drained()
+        placeFill?.cancel()
+        await unfollow()
+        if let driver, !heldForFreeze {
+            heldForFreeze = true
+            await driver.hold()
+        }
         if let first = await keepLostEdits().problems.first { problem = first }
     }
 
     func thaw() {
         frozen = false
-        if following == nil, !closed { follow() }
-        requestDrain()
+        guard !closed else { return }
+        if following == nil { follow() }
+        if heldForFreeze {
+            heldForFreeze = false
+            driver?.resume()
+        }
     }
 
     // A memo Marfa refused to create isn't text left behind: it is among the memos, with the newest text queued for it.
@@ -1128,7 +1144,7 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         observed[refused.memo.id] = nil
         observed[id] = markdown
         let memo = try await queuedMemo(id, markdown: markdown, favorite: favorite)
-        await publishCountThenDrain()
+        await refreshUnsent()
         return memo
     }
 
@@ -1199,55 +1215,20 @@ actor MarfaMemoStore: MemoStore, ImageStore {
 
     // MARK: Sending
 
-    // Test hook. The followed copy drains by itself only after a drain left a write undelivered, so a test can see a write still queued.
-    func holdDrains(_ held: Bool) {
-        drainsHeld = held
-        if !held, drainAsked {
-            drainAsked = false
-            requestDrain()
-        }
+    // Before `start` a write only queues, as a move into Marfa needs; after it the driver sends it.
+    private func send<T: Sendable>(_ write: @Sendable (WorkingCopy) async throws -> T) async throws -> T {
+        if let driver { return try await driver.write(write) }
+        return try await write(copy)
     }
 
-    // Counts first: the drain counts again afterwards, so asking first holds the write.
-    private func publishCountThenDrain() async {
-        await refreshUnsent()
-        requestDrain()
+    // Test hook: sends the queue now and waits for the drain, with its settling, to end.
+    func sendNow() async {
+        await driver?.sendNow()
     }
 
-    func requestDrain() {
-        guard hasServer, !closed, !frozen else { return }
-        guard !drainsHeld else {
-            drainAsked = true
-            return
-        }
-        if draining != nil {
-            drainAgain = true
-            return
-        }
-        draining = Task { await drainLoop() }
-    }
-
-    func drained() async {
-        while let draining { await draining.value }
-    }
-
-    private func drainLoop() async {
-        repeat {
-            drainAgain = false
-            do {
-                await settle(try await copy.queue.drain())
-                if await releaseSpentKeys() { drainAgain = true }
-            } catch let error as MarfaError where error.isKeyRefusal {
-                keyRefused = true
-            } catch {
-                marfaLog.error("drain: \(error.localizedDescription, privacy: .public)")
-            }
-        } while drainAgain && !closed && !frozen
-        await refreshUnsent()
-        draining = nil
-        // A request made while the queue was counted found this drain still running.
-        if drainAgain { requestDrain() }
-        notify()
+    // Test hook: holds the driver, so writes only queue until the hold ends.
+    func holdDrains(_ held: Bool) async {
+        if held { await driver?.hold() } else { driver?.resume() }
     }
 
     private func settle(_ report: DrainReport) async {
@@ -1298,6 +1279,8 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         // Writes that waited on a refused one are refused after it, so the first problem is the cause. It stays
         // until a newer one replaces it, since a later clean drain doesn't undo it.
         if let first = problems.first { problem = first }
+        await refreshUnsent()
+        notify()
     }
 
     private static func isGone(_ refusal: Refusal) -> Bool {
@@ -1373,7 +1356,6 @@ actor MarfaMemoStore: MemoStore, ImageStore {
                     continue
                 }
                 observed[kept] = lost
-                requestDrain()
                 if let old = UUID(uuidString: item) { recreated[old] = kept }
                 keptTexts.insert(lost)
                 told.formUnion(lostWrites.filter { Self.body(of: $0) == lost }.map(\.id))
@@ -1482,7 +1464,7 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         for write in writes {
             if let reason = Self.stuck(write, in: byID, refused: refusedItems, seen: []) {
                 stuck[reason, default: 0] += 1
-                if reason == .tagsOrImages, write.verdict != nil, !Self.heldForAnotherInstance(write) { shown.insert(write.id) }
+                if reason == .tagsOrImages || reason == .deletes, write.verdict != nil, !Self.heldForAnotherInstance(write) { shown.insert(write.id) }
             } else if write.verdict == nil || Self.onSpentKey(write) {
                 waiting += 1
             }
@@ -1491,7 +1473,7 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         self.unsent = unsent
         self.waiting = waiting
         self.stuck = stuck
-        self.tagOrImageWrites = shown
+        self.shownThenLetGo = shown
         self.favoriteNotSaved = favoriteNotSaved
         refreshGate.settle(generation)
     }
@@ -1530,7 +1512,7 @@ actor MarfaMemoStore: MemoStore, ImageStore {
 
     // A write waiting behind another can't go for the reason that one can't, except behind a write it only follows that
     // is held back for another reason: the core sends it (queue-and-verdicts/answer-frees-follower). A write on a spent
-    // key can go: Memos releases it under a fresh key.
+    // key can go: the driver releases it under a fresh key.
     private static func stuck(_ write: QueuedWrite, in writes: [String: QueuedWrite], refused: Set<String>,
                               seen: Set<String>) -> MarfaStatus.Stuck? {
         switch write.verdict {
@@ -1541,6 +1523,7 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         case .blocked(.keySpent, _)?: return nil
         case .refused?, .blocked?, .dead?:
             if deletedAlready(write.kind, write.verdict) { return nil }
+            if write.kind == .deleteItem { return .deletes }
             if isTagOrImage(write), !(write.itemId.map(refused.contains) ?? false) { return .tagsOrImages }
             if case .refused? = write.verdict { return .refused }
             return .heldBack
@@ -1611,10 +1594,11 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         case .nothing:
             return .keptMarfa
         case .write:
-            _ = try await copy.items.update(memo.id.marfaID, Edit(properties: Self.edit(memo.markdown, of: item), baseVersion: item.version))
+            let edit = Edit(properties: Self.edit(memo.markdown, of: item), baseVersion: item.version)
+            _ = try await send { try await $0.items.update(memo.id.marfaID, edit) }
         }
-        if memo.favorite, !current.favorite { _ = try await copy.tags.add(MarfaPlace.favoriteTag, to: memo.id.marfaID) }
-        if !memo.favorite, current.favorite { _ = try await copy.tags.remove(MarfaPlace.favoriteTag, from: memo.id.marfaID) }
+        if memo.favorite, !current.favorite { _ = try await send { try await $0.tags.add(MarfaPlace.favoriteTag, to: memo.id.marfaID) } }
+        if !memo.favorite, current.favorite { _ = try await send { try await $0.tags.remove(MarfaPlace.favoriteTag, from: memo.id.marfaID) } }
         try await attach(ImageReference.references(in: memo.markdown), to: memo.id)
         return .updated
     }
@@ -1691,8 +1675,9 @@ actor MarfaMemoStore: MemoStore, ImageStore {
             if attached == nil { attached = try await attachedImages(of: id) }
             // An image removed from the memo and added back is still attached to it.
             guard attached?.contains(Self.hash(of: path)) == false else { continue }
-            _ = try await copy.items.attach(to: id.marfaID, file: file, Attachment(
-                mimeType: type.mimeType, title: file.lastPathComponent, type: MarfaPlace.imageType, tier: place.marfaTier))
+            let attachment = Attachment(mimeType: type.mimeType, title: file.lastPathComponent, type: MarfaPlace.imageType,
+                                        tier: place.marfaTier)
+            _ = try await send { try await $0.items.attach(to: id.marfaID, file: file, attachment) }
             attached?.insert(Self.hash(of: path))
         }
     }

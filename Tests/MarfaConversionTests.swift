@@ -403,8 +403,7 @@ final class OutcomeBox: Sendable {
         _ = try await store.convertToMarfa(server: Self.server)
         let memo = try await store.create(markdown: "Refused by Marfa\n")
         let marfa = try #require(try await store.marfaStore())
-        await marfa.requestDrain()
-        await marfa.drained()
+        await marfa.sendNow()
         #expect(try await store.list(matching: nil).map(\.markdown) == ["Refused by Marfa\n"])
         let reason = try #require(await store.notSent(memo.id))
         #expect(reason.contains(refusal.message.map { String($0.dropLast()) } ?? "invalid properties"))
@@ -472,9 +471,9 @@ final class OutcomeBox: Sendable {
         _ = try await store.convertToMarfa(server: Self.server)
         let marfa = try #require(try await store.marfaStore())
         let memo = try await store.create(markdown: "Seeded\n")
-        await marfa.drained()
+        await marfa.sendNow()
         _ = try await store.update(memo.id, markdown: "Typed here\n", expecting: "Seeded\n")
-        await marfa.drained()
+        await marfa.sendNow()
         return (store, marfa, fake, memo.id)
     }
 
@@ -486,8 +485,7 @@ final class OutcomeBox: Sendable {
             defer { try? FileManager.default.removeItem(at: root) }
             let (store, marfa, fake, id) = try await libraryWithAHeldEdit(held, root: root)
             _ = try await fake.copy.items.transition(id.marfaID, to: .archived)
-            await marfa.requestDrain()
-            await marfa.drained()
+            await marfa.sendNow()
             if !online { fake.sendUpdate(CopyUpdate(reread: .everything, connection: .offline(MarfaFixture.offline))) }
 
             let back = try await store.convert(toMarkdown: false)
@@ -503,8 +501,7 @@ final class OutcomeBox: Sendable {
         defer { try? FileManager.default.removeItem(at: root) }
         let (store, marfa, fake, id) = try await libraryWithAHeldEdit(.blocked(reason: .credentialRefused), root: root)
         _ = try await fake.copy.items.transition(id.marfaID, to: .archived)
-        await marfa.requestDrain()
-        await marfa.drained()
+        await marfa.sendNow()
 
         await #expect {
             _ = try await store.convert(toMarkdown: false)
@@ -522,8 +519,7 @@ final class OutcomeBox: Sendable {
         let (store, marfa, fake, id) = try await libraryWithAHeldEdit(.blocked(reason: .keySpent), root: root)
         #expect(fake.writes.last { $0.kind == .updateItem }?.verdict == .blocked(reason: .keySpent))
         _ = try await fake.copy.items.transition(id.marfaID, to: .archived)
-        await marfa.requestDrain()
-        await marfa.drained()
+        await marfa.sendNow()
 
         await #expect {
             _ = try await store.convert(toMarkdown: false)

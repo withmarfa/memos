@@ -191,18 +191,12 @@ extension AppModel {
               let place = status.marfa ?? status.retiredMarfa else { return }
         convertingStorage = true
         defer { convertingStorage = false }
-        var savedAside: URL?
-        // Without copying, text the store can't take goes to a file, so the sign-out isn't held up by it.
+        let savedAside = SavedAside()
+        let leaving = status.mode == .marfa && !copying ? pending.writes : nil
         if copying {
             guard await flush() else { return }
-        } else {
-            switch await flushOutcome(answeringUnavailable: true) {
-            case .saved: break
-            case .failed: return
-            case .unavailable:
-                guard hasUnsavedText else { return }
-                do { savedAside = try keepUnsavedAside() } catch { failSettingsAction(error.localizedDescription); return }
-            }
+        } else if leaving == nil {
+            guard await saveTextForSignOut(into: savedAside) else { return }
         }
         beginSettingsAction()
         do {
@@ -212,14 +206,17 @@ extension AppModel {
                 didConvertStorage()
                 if let writes = try await library.retiredMarfaUnsent() { try await library.forgetRetiredMarfa(confirming: writes) }
             } else if status.mode == .marfa {
-                guard let writes = pending.writes else {
-                    if let savedAside {
+                guard let writes = leaving else {
+                    if let url = savedAside.url {
                         settingsToast = SettingsToast.notSignedOut(savedAside: true)
-                        revealRecovered(savedAside)
+                        revealRecovered(url)
                     }
                     return
                 }
-                storageStatus = try await library.leaveMarfa(confirming: writes)
+                // The sign-out saves the text while the copy still takes it, and waits for it.
+                storageStatus = try await library.leaveMarfa(confirming: writes) { [self] in
+                    guard await saveTextForSignOut(into: savedAside) else { throw SignOutStopped() }
+                }
                 await followRecreatedMemos()
                 didConvertStorage()
             } else if let writes = pending.writes {
@@ -228,13 +225,34 @@ extension AppModel {
             var outcome: SignOutOutcome?
             if let server = URL(string: place.server) { outcome = try await endMarfaSignIn(server) }
             marfaOwnerName = nil
-            settingsToast = SettingsToast.signedOut(outcome, savedAside: savedAside != nil)
-            if let savedAside { revealRecovered(savedAside) }
+            settingsToast = SettingsToast.signedOut(outcome, savedAside: savedAside.url != nil)
+            if let url = savedAside.url { revealRecovered(url) }
+        } catch is SignOutStopped {
         } catch {
-            failSettingsAction(MarfaAccount.message(for: error) + (savedAside == nil ? "" : SettingsToast.savedAsideNote))
-            if let savedAside { revealRecovered(savedAside) }
+            failSettingsAction(MarfaAccount.message(for: error) + (savedAside.url == nil ? "" : SettingsToast.savedAsideNote))
+            if let url = savedAside.url { revealRecovered(url) }
         }
         await refreshStorage()
+    }
+
+    private struct SignOutStopped: Error {}
+
+    @MainActor private final class SavedAside {
+        var url: URL?
+    }
+
+    // Without copying, text the store can't take goes to a file, so the sign-out isn't held up by it. The file is made once,
+    // however often the sign-out asks.
+    private func saveTextForSignOut(into savedAside: SavedAside) async -> Bool {
+        switch await flushOutcome(answeringUnavailable: true) {
+        case .saved: return true
+        case .failed: return false
+        case .unavailable:
+            guard hasUnsavedText else { return false }
+            guard savedAside.url == nil else { return true }
+            do { savedAside.url = try keepUnsavedAside() } catch { failSettingsAction(error.localizedDescription); return false }
+            return true
+        }
     }
 }
 

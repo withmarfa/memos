@@ -428,14 +428,14 @@ struct SeededRandom: RandomNumberGenerator {
                 guard let memo else { continue }
                 // A lone edit can receive a conflict receipt. Following an unsent edit onto the sibling
                 // is explicitly unsupported by FakeCopy, so this event finishes before another edit is typed.
-                await store.drained()
+                await store.sendNow()
                 guard try await !fake.copy.queue.all().contains(where: { $0.itemId == memo.id.marfaID && $0.verdict == nil }),
                       online.withLock({ $0 }) else { continue }
                 let text = typed()
                 steps.append("concurrent change while typing \(text) in \(memo.id)")
                 let old = editAnswers.withLock { $0.updateValue(.conflicted(siblingId: ItemID.make(), fields: ["body"]), forKey: memo.id.marfaID) }
                 try await save(memo.id, text, expecting: memo.markdown)
-                await store.drained()
+                await store.sendNow()
                 editAnswers.withLock { $0[memo.id.marfaID] = old }
             case 9:
                 let connected = Bool.random(using: &random)
@@ -443,8 +443,7 @@ struct SeededRandom: RandomNumberGenerator {
                 online.withLock { $0 = connected }
             case 10, 11:
                 steps.append("drain")
-                await store.requestDrain()
-                await store.drained()
+                await store.sendNow()
             case 12:
                 steps.append("freeze for a move out")
                 await store.freeze()
@@ -488,7 +487,7 @@ struct SeededRandom: RandomNumberGenerator {
                 // refusal can come back between two edits and the edit after it is typed over the text Marfa kept.
                 // The store's drains wait meanwhile, so the copy's drain is the one that answers the first edit.
                 guard let memo else { continue }
-                await store.drained()
+                await store.sendNow()
                 await store.holdDrains(true)
                 let first = typed()
                 steps.append("type \(first) in \(memo.id)")
@@ -512,8 +511,7 @@ struct SeededRandom: RandomNumberGenerator {
         createAnswer.withLock { $0 = .accepted }
         editAnswers.withLock { $0.removeAll() }
         for _ in 0..<5 {
-            await store.requestDrain()
-            await store.drained()
+            await store.sendNow()
         }
         // Nothing lets go of a held-back create, so the status must count each.
         let heldCreates = try await fake.copy.queue.all().filter { write in
@@ -587,8 +585,7 @@ struct SeededRandom: RandomNumberGenerator {
         // satisfy the remote half of the oracle.
         func send() async throws {
             guard let current = try await store.marfaStore(), let fake = active.withLock({ $0 }) else { return }
-            await current.requestDrain()
-            await current.drained()
+            await current.sendNow()
             for write in fake.writes where !sent.contains(write.id) {
                 try #require(Self.took(write.verdict), "seed \(seed): connected write was not taken")
                 sent.insert(write.id)

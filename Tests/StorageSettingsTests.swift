@@ -120,11 +120,11 @@ import Testing
         _ = try await store.get(id)
         fake.verdict = { $0.kind == .createItem ? .dead : nil }
         _ = try await store.create(markdown: "Given up\n")
-        await store.drained()
+        await store.sendNow()
         fake.sendUpdate(CopyUpdate(reread: .everything, connection: .offline(MarfaFixture.offline)))
         fake.verdict = { _ in nil }
         _ = try await store.update(id, markdown: "Edited offline\n")
-        await store.drained()
+        await store.sendNow()
         try await waitUntil { await store.status().connection == .offline }
         let content = Self.content(await store.status())
         #expect(content.status == StorageContent.Status(text: "Offline, 1 change to send", light: .orange))
@@ -152,7 +152,7 @@ import Testing
         _ = try await library.convertToMarfa(server: "https://marfa.invalid")
         let store = try #require(try await library.marfaStore())
         _ = try await library.create(markdown: "On a spent key\n")
-        await store.drained()
+        await store.sendNow()
 
         #expect(keys.withLock { $0.count == 2 && Set($0).count == 2 })
         let fake = try #require(fakes.withLock { $0.first })

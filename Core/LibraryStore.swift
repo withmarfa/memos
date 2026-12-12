@@ -73,6 +73,7 @@ actor LibraryStore: MemoStore, ImageStore {
     private var opening: Task<MarfaMemoStore, Error>?
     // Set while signing out of Marfa without copying, until the manifest no longer names the copy being removed.
     private var leaving = false
+    private var savingTextToLeave = false
     private var placing = false
     private var recreated: [Memo.ID: Memo.ID] = [:]
     // Some volumes keep coarse timestamps, so two writes in one tick can leave a file looking unchanged: a snapshot is
@@ -170,6 +171,7 @@ actor LibraryStore: MemoStore, ImageStore {
     // MARK: Marfa
 
     func marfaStore() async throws -> MarfaMemoStore? {
+        if savingTextToLeave, let marfa { return marfa }
         guard !leaving else { throw StorageError.invalid("Memos is signing out of Marfa. Try again when it finishes.") }
         guard let place = try locked({ try committed() }).marfa else {
             if let marfa {
@@ -319,18 +321,34 @@ actor LibraryStore: MemoStore, ImageStore {
         return try await WorkingCopy.unsentWrites(in: URL(fileURLWithPath: place.store))
     }
 
-    func leaveMarfa(confirming unsent: UnsentWrites) async throws -> StorageStatus {
+    // Text the person is still typing is saved by `savingText`, which may write to the copy while the sign-out waits for it.
+    func leaveMarfa(confirming unsent: UnsentWrites,
+                    savingText: @escaping @Sendable () async throws -> Void = {}) async throws -> StorageStatus {
         let location = try locked { try committed() }
         guard let place = location.marfa else { return try status() }
         // The retired library's unsent writes would have no library left to be seen from.
         guard location.retiredMarfa == nil else { throw Self.earlierLibraryFirst }
+        let store = try await marfaStore()
         leaving = true
         defer { leaving = false }
+        if let store {
+            do {
+                try await store.closeForSignOut(showing: unsent) { [weak self] in
+                    await self?.setSavingTextToLeave(true)
+                    do { try await savingText() } catch {
+                        await self?.setSavingTextToLeave(false)
+                        throw error
+                    }
+                    await self?.setSavingTextToLeave(false)
+                }
+            } catch {
+                await reconnectMarfa()
+                throw error
+            }
+        }
         await reconnectMarfa()
         let url = URL(fileURLWithPath: place.store)
-        guard try await WorkingCopy.unsentWrites(in: url) == unsent else {
-            throw StorageError.invalid("Memos has changes for Marfa you haven't seen yet, so it didn't sign out. Sign out again to see them.")
-        }
+        guard try await WorkingCopy.unsentWrites(in: url) == unsent else { throw MarfaMemoStore.unseenChanges }
         let status = try locked {
             let current = try committed()
             guard current.marfa == place else { throw StorageError.changedDuringConversion }
@@ -361,6 +379,8 @@ actor LibraryStore: MemoStore, ImageStore {
         }
         return status
     }
+
+    private func setSavingTextToLeave(_ saving: Bool) { savingTextToLeave = saving }
 
     private static let earlierLibraryFirst = StorageError.invalid(
         "Sign out of your earlier Marfa library in Settings first, so its changes that weren't sent can be seen. Nothing has changed.")
@@ -450,7 +470,6 @@ actor LibraryStore: MemoStore, ImageStore {
             await marfa?.close()
             marfa = store
             await store.start()
-            await store.requestDrain()
             if let retired = source.retiredMarfa { try? await forget(retired) }
             var remapped: [Memo.ID: Memo.ID] = [:]
             var keptApart = 0
