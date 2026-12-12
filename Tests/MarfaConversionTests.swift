@@ -748,4 +748,39 @@ final class OutcomeBox: Sendable {
         await model.goBack()
         #expect(model.current?.id == movedNewer.id)
     }
+
+    // Opening the sign-out sheet closes the copy to read its queue, and the window and Spotlight read meanwhile.
+    @Test(.timeLimit(.minutes(1))) func theSignOutSheetCountsEveryMemoAfterMovingInAgainOffline() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "marfa-sign-out-count-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let memos = (0..<3).map { Memo(id: .memoID(), markdown: "Memo \($0)\n", favorite: false, createdAt: .now, updatedAt: .now) }
+        try MemoFile.encode(memos).write(to: root.appending(path: "store.json"))
+        let unreachable = try #require(URL(string: "https://marfa.invalid"))
+        let store = LibraryStore(fileURL: root.appending(path: "store.json"), useSecurityScope: false,
+                                 connect: { _ in try Server(url: unreachable, key: "mk_unreachable") }, fill: { _ in })
+        let suite = "marfa-sign-out-count-tests"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defaults.removePersistentDomain(forName: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = AppModel(store: store, images: FakeImageStore(), defaults: defaults, editor: FakeEditor(), presentError: { _ in })
+        await model.start()
+
+        await model.moveToMarfa(server: unreachable)
+        #expect(model.storageStatus?.mode == .marfa)
+        _ = try await store.convert(toMarkdown: false)
+        try await store.forgetRetiredMarfa(confirming: try #require(try await store.retiredMarfaUnsent()))
+        await model.refreshStorage()
+        await model.moveToMarfa(server: unreachable)
+        #expect(model.storageStatus?.mode == .marfa)
+        _ = try await store.create(markdown: "Typed offline\n")
+        try await waitUntil { await store.marfaStatus()?.connection == .offline }
+
+        for _ in 0..<10 {
+            let reading = Task { try await store.list(matching: nil).count }
+            let pending = try #require(await model.prepareSignOut())
+            #expect(pending.prompt.memos == 4)
+            #expect(try await reading.value == 4)
+        }
+    }
 }
