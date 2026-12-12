@@ -13,6 +13,51 @@ final class StoreHolder: Sendable {
     }
 }
 
+// Holds the next open once armed, until released.
+final class OpenGate: Sendable {
+    private struct State {
+        var armed = false
+        var held: CheckedContinuation<Void, Never>?
+        var waiting: CheckedContinuation<Void, Never>?
+    }
+
+    private let state = Mutex(State())
+
+    func arm() { state.withLock { $0.armed = true } }
+
+    func pass() async {
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            let (hold, waiting) = state.withLock { state -> (Bool, CheckedContinuation<Void, Never>?) in
+                guard state.armed else { return (false, nil) }
+                state.armed = false
+                state.held = cont
+                defer { state.waiting = nil }
+                return (true, state.waiting)
+            }
+            waiting?.resume()
+            if !hold { cont.resume() }
+        }
+    }
+
+    func untilHeld() async {
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            let held = state.withLock { state -> Bool in
+                if state.held != nil { return true }
+                state.waiting = cont
+                return false
+            }
+            if held { cont.resume() }
+        }
+    }
+
+    func release() {
+        state.withLock { state -> CheckedContinuation<Void, Never>? in
+            defer { state.held = nil }
+            return state.held
+        }?.resume()
+    }
+}
+
 final class OutcomeBox: Sendable {
     private let held = Mutex<Result<Memo.ID, any Error>?>(nil)
     func set(_ outcome: Result<Memo.ID, any Error>) { held.withLock { $0 = outcome } }
@@ -403,8 +448,7 @@ final class OutcomeBox: Sendable {
         _ = try await store.convertToMarfa(server: Self.server)
         let memo = try await store.create(markdown: "Refused by Marfa\n")
         let marfa = try #require(try await store.marfaStore())
-        await marfa.requestDrain()
-        await marfa.drained()
+        await marfa.sendNow()
         #expect(try await store.list(matching: nil).map(\.markdown) == ["Refused by Marfa\n"])
         let reason = try #require(await store.notSent(memo.id))
         #expect(reason.contains(refusal.message.map { String($0.dropLast()) } ?? "invalid properties"))
@@ -472,9 +516,9 @@ final class OutcomeBox: Sendable {
         _ = try await store.convertToMarfa(server: Self.server)
         let marfa = try #require(try await store.marfaStore())
         let memo = try await store.create(markdown: "Seeded\n")
-        await marfa.drained()
+        await marfa.sendNow()
         _ = try await store.update(memo.id, markdown: "Typed here\n", expecting: "Seeded\n")
-        await marfa.drained()
+        await marfa.sendNow()
         return (store, marfa, fake, memo.id)
     }
 
@@ -486,8 +530,7 @@ final class OutcomeBox: Sendable {
             defer { try? FileManager.default.removeItem(at: root) }
             let (store, marfa, fake, id) = try await libraryWithAHeldEdit(held, root: root)
             _ = try await fake.copy.items.transition(id.marfaID, to: .archived)
-            await marfa.requestDrain()
-            await marfa.drained()
+            await marfa.sendNow()
             if !online { fake.sendUpdate(CopyUpdate(reread: .everything, connection: .offline(MarfaFixture.offline))) }
 
             let back = try await store.convert(toMarkdown: false)
@@ -503,8 +546,7 @@ final class OutcomeBox: Sendable {
         defer { try? FileManager.default.removeItem(at: root) }
         let (store, marfa, fake, id) = try await libraryWithAHeldEdit(.blocked(reason: .credentialRefused), root: root)
         _ = try await fake.copy.items.transition(id.marfaID, to: .archived)
-        await marfa.requestDrain()
-        await marfa.drained()
+        await marfa.sendNow()
 
         await #expect {
             _ = try await store.convert(toMarkdown: false)
@@ -522,8 +564,7 @@ final class OutcomeBox: Sendable {
         let (store, marfa, fake, id) = try await libraryWithAHeldEdit(.blocked(reason: .keySpent), root: root)
         #expect(fake.writes.last { $0.kind == .updateItem }?.verdict == .blocked(reason: .keySpent))
         _ = try await fake.copy.items.transition(id.marfaID, to: .archived)
-        await marfa.requestDrain()
-        await marfa.drained()
+        await marfa.sendNow()
 
         await #expect {
             _ = try await store.convert(toMarkdown: false)
@@ -751,5 +792,56 @@ final class OutcomeBox: Sendable {
         #expect(model.current?.markdown == older.markdown)
         await model.goBack()
         #expect(model.current?.id == movedNewer.id)
+    }
+
+    // Opening the sign-out sheet closes the copy to read its queue, and the window and Spotlight read meanwhile.
+    @Test(.timeLimit(.minutes(1))) func theSignOutSheetCountsEveryMemoAfterMovingInAgainOffline() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "marfa-sign-out-count-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let memos = (0..<3).map { Memo(id: .memoID(), markdown: "Memo \($0)\n", favorite: false, createdAt: .now, updatedAt: .now) }
+        try MemoFile.encode(memos).write(to: root.appending(path: "store.json"))
+        let unreachable = try #require(URL(string: "https://marfa.invalid"))
+        let gate = OpenGate()
+        let store = LibraryStore(fileURL: root.appending(path: "store.json"), useSecurityScope: false,
+                                 connect: { _ in try Server(url: unreachable, key: "mk_unreachable") }, fill: { _ in },
+                                 open: { place, server, cache in
+                                     await gate.pass()
+                                     return try await MarfaMemoStore.open(place: place, server: server, cache: cache)
+                                 })
+        let suite = "marfa-sign-out-count-tests"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defaults.removePersistentDomain(forName: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = AppModel(store: store, images: FakeImageStore(), defaults: defaults, editor: FakeEditor(), presentError: { _ in })
+        await model.start()
+
+        await model.moveToMarfa(server: unreachable)
+        #expect(model.storageStatus?.mode == .marfa)
+        _ = try await store.convert(toMarkdown: false)
+        try await store.forgetRetiredMarfa(confirming: try #require(try await store.retiredMarfaUnsent()))
+        await model.refreshStorage()
+        await model.moveToMarfa(server: unreachable)
+        #expect(model.storageStatus?.mode == .marfa)
+        _ = try await store.create(markdown: "Typed offline\n")
+        try await waitUntil { await store.marfaStatus()?.connection == .offline }
+
+        for _ in 0..<10 {
+            let reading = Task { try await store.list(matching: nil).count }
+            let pending = try #require(await model.prepareSignOut())
+            #expect(pending.prompt.memos == 4)
+            #expect(try await reading.value == 4)
+        }
+
+        gate.arm()
+        await store.reconnectMarfa()
+        let reading = Task { try await store.list(matching: nil).count }
+        await gate.untilHeld()
+        let pending = Task { await model.prepareSignOut() }
+        // Gives the sheet's close time to start waiting on the held open, so the open ends during the close.
+        try await Task.sleep(for: .milliseconds(200))
+        gate.release()
+        #expect(try #require(await pending.value).prompt.memos == 4)
+        #expect(try await reading.value == 4)
     }
 }

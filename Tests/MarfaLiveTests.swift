@@ -352,15 +352,10 @@ struct MarfaLiveTests {
         do {
             _ = try await store.convertToMarfa(server: url, tier: .library, tags: [tag])
             try await Self.waitUntilSent(store)
-            let marfa = try #require(try await store.marfaStore())
-            await marfa.holdDrains(true)
             let memo = try await store.create(markdown: "# Written just before\n")
-            // Counted before create returns, and still queued while drains are held.
-            try await waitUntil(timeout: .seconds(10)) { (await store.marfaStatus()?.unsent ?? 0) > 0 }
+            #expect(try #require(await store.marfaStatus()).unsent > 0)
             let status = try await store.setPlace(.feed)
             #expect(status.marfa?.tier == .feed)
-            #expect(try #require(await store.marfaStatus()).unsent > 0)
-            await marfa.holdDrains(false)
             try await Self.waitUntilSent(store)
             #expect(await store.marfaStatus()?.problem == nil)
             #expect(try await store.get(memo.id) == nil)
@@ -422,10 +417,43 @@ struct MarfaLiveTests {
         }
         if let made {
             try? await store.delete(made)
-            await store.requestDrain()
-            await store.drained()
+            await store.sendNow()
         }
         await store.close()
+        if let failure { throw failure }
+    }
+
+    @Test(.timeLimit(.minutes(2))) func aWriteWaitingWhenMemosQuitsIsSentAtTheNextOpen() async throws {
+        let url = try #require(LiveServer.url)
+        let server = try #require(try Server.fromEnvironment())
+        let root = FileManager.default.temporaryDirectory.appending(path: "marfa-live-quit-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root.appending(path: "reader"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let tag = "memos-live-\(UUID().uuidString.lowercased().prefix(8))"
+        let copy = root.appending(path: "copy/memos.marfa")
+        let place = MarfaPlace(server: url, tier: .library, tags: [tag], store: copy.path)
+        let reader = try await WorkingCopy.open(store: root.appending(path: "reader/reader.marfa"), server: server)
+        var failure: (any Error)?
+        do {
+            let text = "# Written as Memos quit\n"
+            let store = try await MarfaMemoStore.open(place: place, server: server, cache: root.appending(path: "cache"))
+            try await store.fill()
+            await store.start()
+            let memo = try await store.create(markdown: text)
+            await store.close()
+            #expect(try await WorkingCopy.unsentWrites(in: copy).writes.contains { $0.itemId == memo.id.marfaID })
+
+            let again = try await MarfaMemoStore.open(place: place, server: server, cache: root.appending(path: "cache"))
+            await again.start()
+            try await waitUntil(timeout: .seconds(60)) { await again.status().unsent == 0 }
+            await again.close()
+            _ = try await reader.hydrate(types: [MarfaPlace.noteType], tier: .all)
+            #expect(try await reader.items.get(memo.id.marfaID)?.properties["body"]?.string == text)
+        } catch {
+            failure = error
+        }
+        try await removeEverything(tagged: tag, images: [], from: reader)
+        await reader.close()
         if let failure { throw failure }
     }
 
@@ -489,14 +517,13 @@ struct MarfaLiveSignInTests {
             _ = try await store.update(memo.id, markdown: "# Scoped sign-in\n\nEdited.\n")
             _ = try await store.setFavorite(memo.id, true)
             _ = try await store.update(memo.id, markdown: "# Scoped sign-in\n\nEdited.\n\n![](\(image.path))\n")
-            await store.drained()
+            await store.sendNow()
             try await waitUntil(timeout: .seconds(60)) { await store.status().unsent == 0 }
             let files = try await store.copy.items.list(ListFilters(types: [MarfaPlace.imageType])).rows
                 .filter { ($0.title ?? $0.properties["title"]?.string)?.hasPrefix(String(image.path.dropFirst(ImageReference.folder.count + 1).prefix(64))) == true }
             try await store.delete(memo.id)
             for file in files { _ = try await store.copy.items.delete(file.id) }
-            await store.requestDrain()
-            await store.drained()
+            await store.sendNow()
             let writes = try await store.copy.queue.all()
             verdicts = writes.compactMap { write in
                 switch write.verdict {

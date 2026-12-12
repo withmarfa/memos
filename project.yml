@@ -19,7 +19,7 @@ packages:
     exactVersion: "3.1.0"
   Marfa:
     url: https://github.com/withmarfa/marfa-swift
-    exactVersion: "0.0.143"
+    exactVersion: "0.0.145"
 settings:
   base:
     SWIFT_VERSION: "6.0"
@@ -32,7 +32,7 @@ settings:
     EXCLUDED_ARCHS: x86_64
     # Script sandboxing would block the editor phase's write into the bundle.
     ENABLE_USER_SCRIPT_SANDBOXING: NO
-    MARKETING_VERSION: "0.5.4"
+    MARKETING_VERSION: "0.5.5"
     CURRENT_PROJECT_VERSION: 4
     VERSIONING_SYSTEM: apple-generic
     MEMOS_APP_IDENTIFIER: com.withmarfa.memos
@@ -83,7 +83,7 @@ targets:
       properties:
         com.apple.security.app-sandbox: true
         com.apple.security.print: true
-        # Marfa storage connects to a Marfa server from this process (marfa-swift 0.0.143: Rust core sockets, URLSession sign-in and API calls).
+        # Marfa storage connects to a Marfa server from this process (marfa-swift: Rust core sockets, URLSession sign-in and API calls).
         com.apple.security.network.client: true
         com.apple.security.files.user-selected.read-write: true
         com.apple.security.files.bookmarks.app-scope: true

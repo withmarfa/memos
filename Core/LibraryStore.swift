@@ -71,8 +71,11 @@ actor LibraryStore: MemoStore, ImageStore {
     private var scopeData: Data?
     private var marfa: MarfaMemoStore?
     private var opening: Task<MarfaMemoStore, Error>?
+    // marfa-swift 0.0.145: a copy keeps its writer lock until `close()` returns, so a store opened sooner is a reader and refuses.
+    private var closing: Task<Void, Never>?
     // Set while signing out of Marfa without copying, until the manifest no longer names the copy being removed.
     private var leaving = false
+    private var savingTextToLeave = false
     private var placing = false
     private var recreated: [Memo.ID: Memo.ID] = [:]
     // Some volumes keep coarse timestamps, so two writes in one tick can leave a file looking unchanged: a snapshot is
@@ -170,38 +173,53 @@ actor LibraryStore: MemoStore, ImageStore {
     // MARK: Marfa
 
     func marfaStore() async throws -> MarfaMemoStore? {
-        guard !leaving else { throw StorageError.invalid("Memos is signing out of Marfa. Try again when it finishes.") }
-        guard let place = try locked({ try committed() }).marfa else {
-            if let marfa {
+        while true {
+            if savingTextToLeave, let marfa { return marfa }
+            guard !leaving else { throw StorageError.invalid("Memos is signing out of Marfa. Try again when it finishes.") }
+            guard let place = try locked({ try committed() }).marfa else {
                 // Another process moved the memos out of Marfa.
-                self.marfa = nil
-                await marfa.close()
+                if marfa != nil || opening != nil { try? await whileClosed {} }
+                return nil
             }
-            return nil
-        }
-        if let marfa, marfa.place == place { return marfa }
-        if let opening { return try await opening.value }
-        let (connect, open, cache, stale) = (connect, openStore, marfaCache, marfa)
-        let task = Task<MarfaMemoStore, Error> {
-            await stale?.close()
-            let server: Server?
-            let problem: String?
-            do { (server, problem) = (try await connect(place), nil) }
-            catch { (server, problem) = (nil, error.localizedDescription) }
-            let store = try await open(place, server, cache)
-            if let problem { await store.report(problem) }
-            await store.start()
+            if let marfa {
+                if marfa.place == place { return marfa }
+                try? await whileClosed {}
+                continue
+            }
+            let task: Task<MarfaMemoStore, Error>
+            if let opening {
+                task = opening
+            } else {
+                let (connect, open, cache, closed) = (connect, openStore, marfaCache, closing)
+                task = Task {
+                    await closed?.value
+                    let server: Server?
+                    let problem: String?
+                    do { (server, problem) = (try await connect(place), nil) }
+                    catch { (server, problem) = (nil, error.localizedDescription) }
+                    let store = try await open(place, server, cache)
+                    if let problem { await store.report(problem) }
+                    await store.start()
+                    return store
+                }
+                opening = task
+            }
+            let store: MarfaMemoStore
+            do { store = try await task.value } catch {
+                if opening == task { opening = nil }
+                throw error
+            }
+            // Whoever finds `opening` still set to this task installs its store; `whileClosed` takes a running open
+            // and closes what it makes, so a waiter that finds `opening` changed must not install or close it.
+            guard opening == task else { continue }
+            opening = nil
+            marfa = store
+            guard !leaving else {
+                try? await whileClosed {}
+                throw StorageError.invalid("Memos is signing out of Marfa. Try again when it finishes.")
+            }
             return store
         }
-        opening = task
-        defer { opening = nil }
-        let store = try await task.value
-        guard !leaving else {
-            await store.close()
-            throw StorageError.invalid("Memos is signing out of Marfa. Try again when it finishes.")
-        }
-        marfa = store
-        return store
     }
 
     func notSent(_ id: Memo.ID) async -> String? {
@@ -230,11 +248,31 @@ actor LibraryStore: MemoStore, ImageStore {
     }
 
     func reconnectMarfa() async {
-        if let opening { _ = try? await opening.value }
-        guard let store = marfa else { return }
-        marfa = nil
+        try? await whileClosed {}
+    }
+
+    // Closes the open copy, and the one an open still running makes, then runs `body` before any store opens again.
+    private func whileClosed<T: Sendable>(_ body: @escaping @Sendable () async throws -> T) async throws -> T {
+        let (store, running, previous) = (marfa, opening, closing)
+        (marfa, opening) = (nil, nil)
+        let work = Task { () async throws -> T in
+            await previous?.value
+            var stores = store.map { [$0] } ?? []
+            if let running, let opened = try? await running.value { stores.append(opened) }
+            for store in stores {
+                await keepRecreated(of: store)
+                await store.close()
+            }
+            return try await body()
+        }
+        let done = Task { _ = try? await work.value }
+        closing = done
+        defer { if closing == done { closing = nil } }
+        return try await work.value
+    }
+
+    private func keepRecreated(of store: MarfaMemoStore) async {
         recreated.merge(await store.takeRecreated()) { $1 }
-        await store.close()
     }
 
     func signedIn() async {
@@ -315,22 +353,38 @@ actor LibraryStore: MemoStore, ImageStore {
     // Read under the copy's writer lock, so the open copy is closed first.
     func marfaUnsent() async throws -> UnsentWrites? {
         guard let place = try locked({ try committed() }).marfa else { return nil }
-        await reconnectMarfa()
-        return try await WorkingCopy.unsentWrites(in: URL(fileURLWithPath: place.store))
+        let store = URL(fileURLWithPath: place.store)
+        return try await whileClosed { try await WorkingCopy.unsentWrites(in: store) }
     }
 
-    func leaveMarfa(confirming unsent: UnsentWrites) async throws -> StorageStatus {
+    // Text the person is still typing is saved by `savingText`, which may write to the copy while the sign-out waits for it.
+    func leaveMarfa(confirming unsent: UnsentWrites,
+                    savingText: @escaping @Sendable () async throws -> Void = {}) async throws -> StorageStatus {
         let location = try locked { try committed() }
         guard let place = location.marfa else { return try status() }
         // The retired library's unsent writes would have no library left to be seen from.
         guard location.retiredMarfa == nil else { throw Self.earlierLibraryFirst }
+        let store = try await marfaStore()
         leaving = true
         defer { leaving = false }
+        if let store {
+            do {
+                try await store.closeForSignOut(showing: unsent) { [weak self] in
+                    await self?.setSavingTextToLeave(true)
+                    do { try await savingText() } catch {
+                        await self?.setSavingTextToLeave(false)
+                        throw error
+                    }
+                    await self?.setSavingTextToLeave(false)
+                }
+            } catch {
+                await reconnectMarfa()
+                throw error
+            }
+        }
         await reconnectMarfa()
         let url = URL(fileURLWithPath: place.store)
-        guard try await WorkingCopy.unsentWrites(in: url) == unsent else {
-            throw StorageError.invalid("Memos has changes for Marfa you haven't seen yet, so it didn't sign out. Sign out again to see them.")
-        }
+        guard try await WorkingCopy.unsentWrites(in: url) == unsent else { throw MarfaMemoStore.unseenChanges }
         let status = try locked {
             let current = try committed()
             guard current.marfa == place else { throw StorageError.changedDuringConversion }
@@ -361,6 +415,8 @@ actor LibraryStore: MemoStore, ImageStore {
         }
         return status
     }
+
+    private func setSavingTextToLeave(_ saving: Bool) { savingTextToLeave = saving }
 
     private static let earlierLibraryFirst = StorageError.invalid(
         "Sign out of your earlier Marfa library in Settings first, so its changes that weren't sent can be seen. Nothing has changed.")
@@ -450,7 +506,6 @@ actor LibraryStore: MemoStore, ImageStore {
             await marfa?.close()
             marfa = store
             await store.start()
-            await store.requestDrain()
             if let retired = source.retiredMarfa { try? await forget(retired) }
             var remapped: [Memo.ID: Memo.ID] = [:]
             var keptApart = 0

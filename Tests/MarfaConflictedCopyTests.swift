@@ -77,14 +77,13 @@ import Testing
             write.kind == .updateItem ? .conflicted(siblingId: pair.made.id, fields: ["body"]) : .accepted
         }
         _ = try await store.update(pair.originalID, markdown: "Shared plan, my version\n", expecting: "Shared plan\n")
-        await store.drained()
+        await store.sendNow()
 
         #expect(await store.takeConflictedCopies() == [pair.originalID: pair.madeID])
         #expect(await store.takeConflictedCopies().isEmpty)
         // Marfa answering is no problem to report: the window tells it.
         #expect(await store.status().problem == nil)
-        await store.requestDrain()
-        await store.drained()
+        await store.sendNow()
         #expect(await store.takeConflictedCopies().isEmpty)
     }
 
@@ -98,7 +97,7 @@ import Testing
             write.kind == .updateItem ? .conflicted(siblingId: pair.made.id, fields: ["body"]) : .accepted
         }
         _ = try await store.update(pair.originalID, markdown: "Mine\n", expecting: "Shared plan\n")
-        await store.drained()
+        await store.sendNow()
         // The copy Marfa made reaches this Mac with the follow, so there is nothing to open yet.
         #expect(await store.takeConflictedCopies().isEmpty)
         _ = try await fake.copy.items.create(Draft(type: MarfaPlace.noteType, properties: ["body": .string("Mine\n")],
@@ -142,7 +141,7 @@ import Testing
 
         _ = try await library.update(pair.originalID, markdown: "Shared plan, my version\n", expecting: "Shared plan\n")
         let marfa = try #require(try await library.marfaStore())
-        await marfa.drained()
+        await marfa.sendNow()
         model.storeChanged()
         await model.settle()
         #expect(model.conflictNotice == pair.madeID)
