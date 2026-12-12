@@ -1041,7 +1041,7 @@
 			repositoryURL = "https://github.com/withmarfa/marfa-swift";
 			requirement = {
 				kind = exactVersion;
-				version = 0.0.113;
+				version = 0.0.143;
 			};
 		};
 		AC47FC2628F0D739B99494C6 /* XCRemoteSwiftPackageReference "KeyboardShortcuts" */ = {
