@@ -13,6 +13,51 @@ final class StoreHolder: Sendable {
     }
 }
 
+// Holds the next open once armed, until released.
+final class OpenGate: Sendable {
+    private struct State {
+        var armed = false
+        var held: CheckedContinuation<Void, Never>?
+        var waiting: CheckedContinuation<Void, Never>?
+    }
+
+    private let state = Mutex(State())
+
+    func arm() { state.withLock { $0.armed = true } }
+
+    func pass() async {
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            let (hold, waiting) = state.withLock { state -> (Bool, CheckedContinuation<Void, Never>?) in
+                guard state.armed else { return (false, nil) }
+                state.armed = false
+                state.held = cont
+                defer { state.waiting = nil }
+                return (true, state.waiting)
+            }
+            waiting?.resume()
+            if !hold { cont.resume() }
+        }
+    }
+
+    func untilHeld() async {
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            let held = state.withLock { state -> Bool in
+                if state.held != nil { return true }
+                state.waiting = cont
+                return false
+            }
+            if held { cont.resume() }
+        }
+    }
+
+    func release() {
+        state.withLock { state -> CheckedContinuation<Void, Never>? in
+            defer { state.held = nil }
+            return state.held
+        }?.resume()
+    }
+}
+
 final class OutcomeBox: Sendable {
     private let held = Mutex<Result<Memo.ID, any Error>?>(nil)
     func set(_ outcome: Result<Memo.ID, any Error>) { held.withLock { $0 = outcome } }
@@ -757,8 +802,13 @@ final class OutcomeBox: Sendable {
         let memos = (0..<3).map { Memo(id: .memoID(), markdown: "Memo \($0)\n", favorite: false, createdAt: .now, updatedAt: .now) }
         try MemoFile.encode(memos).write(to: root.appending(path: "store.json"))
         let unreachable = try #require(URL(string: "https://marfa.invalid"))
+        let gate = OpenGate()
         let store = LibraryStore(fileURL: root.appending(path: "store.json"), useSecurityScope: false,
-                                 connect: { _ in try Server(url: unreachable, key: "mk_unreachable") }, fill: { _ in })
+                                 connect: { _ in try Server(url: unreachable, key: "mk_unreachable") }, fill: { _ in },
+                                 open: { place, server, cache in
+                                     await gate.pass()
+                                     return try await MarfaMemoStore.open(place: place, server: server, cache: cache)
+                                 })
         let suite = "marfa-sign-out-count-tests"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defaults.removePersistentDomain(forName: suite)
@@ -782,5 +832,16 @@ final class OutcomeBox: Sendable {
             #expect(pending.prompt.memos == 4)
             #expect(try await reading.value == 4)
         }
+
+        gate.arm()
+        await store.reconnectMarfa()
+        let reading = Task { try await store.list(matching: nil).count }
+        await gate.untilHeld()
+        let pending = Task { await model.prepareSignOut() }
+        // Gives the sheet's close time to start waiting on the held open, so the open ends during the close.
+        try await Task.sleep(for: .milliseconds(200))
+        gate.release()
+        #expect(try #require(await pending.value).prompt.memos == 4)
+        #expect(try await reading.value == 4)
     }
 }

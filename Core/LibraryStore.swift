@@ -173,37 +173,53 @@ actor LibraryStore: MemoStore, ImageStore {
     // MARK: Marfa
 
     func marfaStore() async throws -> MarfaMemoStore? {
-        if savingTextToLeave, let marfa { return marfa }
-        guard !leaving else { throw StorageError.invalid("Memos is signing out of Marfa. Try again when it finishes.") }
-        guard let place = try locked({ try committed() }).marfa else {
-            // Another process moved the memos out of Marfa.
-            if marfa != nil { try? await whileClosed {} }
-            return nil
-        }
-        if let marfa, marfa.place == place { return marfa }
-        if let opening { return try await opening.value }
-        let (connect, open, cache, stale, closed) = (connect, openStore, marfaCache, marfa, closing)
-        let task = Task<MarfaMemoStore, Error> {
-            await closed?.value
-            await stale?.close()
-            let server: Server?
-            let problem: String?
-            do { (server, problem) = (try await connect(place), nil) }
-            catch { (server, problem) = (nil, error.localizedDescription) }
-            let store = try await open(place, server, cache)
-            if let problem { await store.report(problem) }
-            await store.start()
+        while true {
+            if savingTextToLeave, let marfa { return marfa }
+            guard !leaving else { throw StorageError.invalid("Memos is signing out of Marfa. Try again when it finishes.") }
+            guard let place = try locked({ try committed() }).marfa else {
+                // Another process moved the memos out of Marfa.
+                if marfa != nil || opening != nil { try? await whileClosed {} }
+                return nil
+            }
+            if let marfa {
+                if marfa.place == place { return marfa }
+                try? await whileClosed {}
+                continue
+            }
+            let task: Task<MarfaMemoStore, Error>
+            if let opening {
+                task = opening
+            } else {
+                let (connect, open, cache, closed) = (connect, openStore, marfaCache, closing)
+                task = Task {
+                    await closed?.value
+                    let server: Server?
+                    let problem: String?
+                    do { (server, problem) = (try await connect(place), nil) }
+                    catch { (server, problem) = (nil, error.localizedDescription) }
+                    let store = try await open(place, server, cache)
+                    if let problem { await store.report(problem) }
+                    await store.start()
+                    return store
+                }
+                opening = task
+            }
+            let store: MarfaMemoStore
+            do { store = try await task.value } catch {
+                if opening == task { opening = nil }
+                throw error
+            }
+            // Whoever finds `opening` still set to this task installs its store; `whileClosed` takes a running open
+            // and closes what it makes, so a waiter that finds `opening` changed must not install or close it.
+            guard opening == task else { continue }
+            opening = nil
+            marfa = store
+            guard !leaving else {
+                try? await whileClosed {}
+                throw StorageError.invalid("Memos is signing out of Marfa. Try again when it finishes.")
+            }
             return store
         }
-        opening = task
-        defer { opening = nil }
-        let store = try await task.value
-        guard !leaving else {
-            await store.close()
-            throw StorageError.invalid("Memos is signing out of Marfa. Try again when it finishes.")
-        }
-        marfa = store
-        return store
     }
 
     func notSent(_ id: Memo.ID) async -> String? {
@@ -235,14 +251,15 @@ actor LibraryStore: MemoStore, ImageStore {
         try? await whileClosed {}
     }
 
-    // Closes the open copy and runs `body` before any store opens again.
+    // Closes the open copy, and the one an open still running makes, then runs `body` before any store opens again.
     private func whileClosed<T: Sendable>(_ body: @escaping @Sendable () async throws -> T) async throws -> T {
-        while let opening { _ = try? await opening.value }
-        let (store, previous) = (marfa, closing)
-        marfa = nil
+        let (store, running, previous) = (marfa, opening, closing)
+        (marfa, opening) = (nil, nil)
         let work = Task { () async throws -> T in
             await previous?.value
-            if let store {
+            var stores = store.map { [$0] } ?? []
+            if let running, let opened = try? await running.value { stores.append(opened) }
+            for store in stores {
                 await keepRecreated(of: store)
                 await store.close()
             }
