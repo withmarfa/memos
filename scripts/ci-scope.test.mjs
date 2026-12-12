@@ -116,7 +116,7 @@ function scope(env, cwd = process.cwd()) {
       stdio: ['ignore', 'pipe', 'ignore'],
       env: { PATH: process.env.PATH, GITHUB_OUTPUT: output, ...env },
     })
-    return readFileSync(output, 'utf8').trim().replace('\n', ' ')
+    return readFileSync(output, 'utf8').trim().replaceAll('\n', ' ')
   } finally {
     rmSync(dir, { recursive: true })
   }
