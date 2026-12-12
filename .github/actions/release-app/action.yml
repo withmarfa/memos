@@ -1,0 +1,21 @@
+name: Build Release app
+description: Builds the Release configuration of the Memos app, unsigned, on a macOS runner with Xcode 27.
+
+runs:
+  using: composite
+  steps:
+    - uses: pnpm/action-setup@v6
+      with:
+        package_json_file: editor/package.json
+    - name: Select Xcode
+      shell: bash
+      run: |
+        XCODE="$(ls -d /Applications/Xcode_27*.app | sort -V | tail -1)"
+        echo "DEVELOPER_DIR=$XCODE/Contents/Developer" >> "$GITHUB_ENV"
+        "$XCODE/Contents/Developer/usr/bin/xcodebuild" -version
+    - name: Build Release app
+      shell: bash
+      run: |
+        xcodebuild -quiet -project Memos.xcodeproj -scheme Memos -configuration Release \
+          -destination 'generic/platform=macOS' -derivedDataPath build-release \
+          CODE_SIGNING_ALLOWED=NO CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= build

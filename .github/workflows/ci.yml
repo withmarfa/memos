@@ -15,7 +15,8 @@ on:
 concurrency:
   # A draft and a ready run have groups of their own, so a draft run queued just after marking ready never
   # cancels the run that gates the merge. A run on main is never cancelled once it starts; a newer push waits behind
-  # it and may replace an older waiting run, which is safe because every push runs every lane.
+  # it and may replace an older waiting run, which is safe because every lane but the Release build covers the whole
+  # tree, and a change that needs the Release build had it on its pull request.
   group: ci-${{ github.event.pull_request.number || github.ref }}-${{ github.event.pull_request.draft && 'draft' || 'ready' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -30,6 +31,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       build: ${{ steps.scope.outputs.build }}
+      release: ${{ steps.scope.outputs.release }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -45,6 +47,7 @@ jobs:
         run: node scripts/ci-scope.mjs
         env:
           EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
 
@@ -180,9 +183,9 @@ jobs:
   release:
     name: Release build
     needs: [changes, editor]
-    if: needs.changes.outputs.build == 'true' && github.event_name != 'pull_request'
+    if: needs.changes.outputs.build == 'true' && needs.changes.outputs.release == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && !(github.event_name == 'pull_request' && github.actor == 'dependabot[bot]')
     runs-on: xcode-27
-    # Successful builds took 11 to 22 minutes.
+    # Successful builds took 16 to 29 minutes.
     timeout-minutes: 40
     steps:
       - name: Require a hosted runner
@@ -194,19 +197,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: pnpm/action-setup@v6
-        with:
-          package_json_file: editor/package.json
-      - name: Select Xcode
-        run: |
-          XCODE="$(ls -d /Applications/Xcode_27*.app | sort -V | tail -1)"
-          echo "DEVELOPER_DIR=$XCODE/Contents/Developer" >> "$GITHUB_ENV"
-          "$XCODE/Contents/Developer/usr/bin/xcodebuild" -version
-      - name: Build Release app
-        run: |
-          xcodebuild -quiet -project Memos.xcodeproj -scheme Memos -configuration Release \
-            -destination 'generic/platform=macOS' -derivedDataPath build-release \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= build
+      - uses: ./.github/actions/release-app
 
   # The one required check. A skipped lane counts as a pass; a failed or cancelled one does not. A held
   # Dependabot run skips this job, so it never reports as `CI result`.
