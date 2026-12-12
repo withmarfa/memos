@@ -15,8 +15,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/withmarfa/marfa-swift",
       "state" : {
-        "revision" : "86eb12d7d2f8d55a651fd4a2dc1d092aa524a64a",
-        "version" : "0.0.143"
+        "branch" : "s315a/driver-for-apps",
+        "revision" : "90525a1560e811ef11607fc78170ad9861a20f3e"
       }
     },
     {
