@@ -121,7 +121,7 @@ struct StorageContent: Equatable {
 }
 
 struct MovePrompt: Equatable {
-    var memos: Int
+    var memos: Int?
 
     var title: String { "Move your memos to Marfa?" }
     var move: String { "Move to Marfa" }
@@ -129,15 +129,16 @@ struct MovePrompt: Equatable {
     var message: String {
         let tail = "Notes already there appear in Memos too. Your current storage is kept for recovery."
         switch memos {
+        case nil: return "Your memos go to your Marfa library. \(tail)"
         case 0: return "Memos has none to move. \(tail)"
         case 1: return "Your memo goes to your Marfa library. \(tail)"
-        default: return "All \(memos) memos go to your Marfa library. \(tail)"
+        case let count?: return "All \(count) memos go to your Marfa library. \(tail)"
         }
     }
 }
 
 struct SignOutPrompt: Equatable {
-    var memos: Int
+    var memos: Int?
     var unsent: Int
     var copies: Bool
 
@@ -149,7 +150,11 @@ struct SignOutPrompt: Equatable {
     var message: String {
         var lines: [String] = []
         if copies {
-            let count = memos == 1 ? "your memo" : "your \(memos) memos"
+            let count = switch memos {
+            case 1: "your memo"
+            case let count?: "your \(count) memos"
+            case nil: "your memos"
+            }
             lines.append("Memos can keep a copy of \(count) on this Mac, so you can keep writing.")
         } else {
             lines.append("Your memos are already on this Mac.")

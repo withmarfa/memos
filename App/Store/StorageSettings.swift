@@ -35,8 +35,8 @@ extension AppModel {
         settingsToast = SettingsToast(kind: .failure, message: message)
     }
 
-    func memoCount() async -> Int {
-        (try? await store.list(matching: nil).count) ?? 0
+    func memoCount() async -> Int? {
+        try? await store.list(matching: nil).count
     }
 
     func chooseMarkdownFolder() async -> ChosenFolder? {
@@ -115,7 +115,7 @@ extension AppModel {
         }
         guard await flush() else { return }
         beginSettingsAction()
-        marfaMove = MarfaMoveProgress(done: 0, total: await memoCount())
+        marfaMove = MarfaMoveProgress(done: 0, total: await memoCount() ?? 0)
         do {
             let move = try await library.convertToMarfa(server: server.absoluteString) { [weak self] done, total in
                 Task { @MainActor in
@@ -178,7 +178,7 @@ extension AppModel {
         let inMarfa = status.mode == .marfa
         do {
             let writes = inMarfa ? try await library.marfaUnsent() : try await library.retiredMarfaUnsent()
-            let memos = inMarfa ? await memoCount() : 0
+            let memos = inMarfa ? await memoCount() : nil
             return PendingSignOut(prompt: SignOutPrompt(memos: memos, unsent: writes?.writes.count ?? 0, copies: inMarfa), writes: writes)
         } catch {
             failSettingsAction(error.localizedDescription)
@@ -327,13 +327,13 @@ struct StorageSettingsView: View {
         } message: { (chosen: ChosenFolder) in
             Text(Self.folderMessage(chosen))
         }
-        .alert(MovePrompt(memos: 0).title, isPresented: shown($move), presenting: move) { (pending: PendingMove) in
+        .alert(MovePrompt(memos: nil).title, isPresented: shown($move), presenting: move) { (pending: PendingMove) in
             Button(pending.prompt.move) { Task { await model.moveToMarfa(server: pending.server) } }
             Button("Cancel", role: .cancel) {}
         } message: { (pending: PendingMove) in
             Text(pending.prompt.message)
         }
-        .alert(SignOutPrompt(memos: 0, unsent: 0, copies: true).title, isPresented: shown($signOut), presenting: signOut) { (pending: PendingSignOut) in
+        .alert(SignOutPrompt(memos: nil, unsent: 0, copies: true).title, isPresented: shown($signOut), presenting: signOut) { (pending: PendingSignOut) in
             signOutButtons(pending)
         } message: { (pending: PendingSignOut) in
             Text(pending.prompt.message)

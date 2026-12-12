@@ -272,6 +272,7 @@ import Testing
         #expect(many.move == "Move to Marfa")
         #expect(MovePrompt(memos: 1).message.hasPrefix("Your memo goes to your Marfa library."))
         #expect(MovePrompt(memos: 0).message.hasPrefix("Memos has none to move."))
+        #expect(MovePrompt(memos: nil).message.hasPrefix("Your memos go to your Marfa library."))
     }
 
     @Test func movingReportsEachMemoThatIsBrought() async throws {
@@ -311,6 +312,11 @@ import Testing
         #expect(one.message == "Memos can keep a copy of your memo on this Mac, so you can keep writing. 1 change hasn't reached Marfa, and Sign Out Without Copying deletes it. Your notes in Marfa don't change.")
     }
 
+    @Test func signingOutWhenTheMemosCantBeCountedNamesNoNumber() {
+        let prompt = SignOutPrompt(memos: nil, unsent: 0, copies: true)
+        #expect(prompt.message == "Memos can keep a copy of your memos on this Mac, so you can keep writing. Your notes in Marfa don't change.")
+    }
+
     // MARK: Results
 
     @Test func aMoveIntoMarfaThatKeptTextApartWaitsToBeRead() {
@@ -325,12 +331,12 @@ import Testing
     }
 
     @Test func signingOutAfterTheMemosAreCopiedOffersNoCopy() {
-        let clean = SignOutPrompt(memos: 0, unsent: 0, copies: false)
+        let clean = SignOutPrompt(memos: nil, unsent: 0, copies: false)
         #expect(clean.copyTitle == nil)
         #expect(clean.leaveTitle == "Sign Out")
         #expect(!clean.leaveIsDestructive)
         #expect(clean.message == "Your memos are already on this Mac. Your notes in Marfa don't change.")
-        let unsent = SignOutPrompt(memos: 0, unsent: 2, copies: false)
+        let unsent = SignOutPrompt(memos: nil, unsent: 2, copies: false)
         #expect(unsent.copyTitle == nil)
         #expect(unsent.leaveIsDestructive)
         #expect(unsent.message == "Your memos are already on this Mac. 2 changes haven't reached Marfa, and Sign Out deletes them. Your notes in Marfa don't change.")
