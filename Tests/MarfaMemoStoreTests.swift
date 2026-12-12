@@ -1541,9 +1541,11 @@ final class Flag: Sendable {
         fake.verdict = { write in
             write.body["properties_mode"]?.string == "replace" ? .blocked(reason: .serverRestored) : .accepted
         }
-        // The put-back is queued before any drain answers the edit, as after a real restore.
+        // The put-back is queued before the store reads the edit's answer. The edit is answered first because FakeCopy
+        // in marfa-swift 0.0.143 throws on a whole edit it would move onto the answer of the edit ahead of it.
         await store.holdDrains(true)
         _ = try await store.update(id, markdown: "Typed here\n")
+        _ = try await fake.copy.queue.drain()
         let row = try #require(try await fake.copy.items.get(seeded.id))
         _ = try await fake.copy.items.updateAsRead(seeded.id, Edit(properties: ["body": .string("Confirmed\n")],
                                                                     replaceProperties: true, baseVersion: row.version))
