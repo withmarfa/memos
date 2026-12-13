@@ -21,6 +21,10 @@ xcuserdata/
 editor/node_modules/
 editor/dist/
 
+# scripts/local-marfa-swift.sh: the workspace that builds against a local marfa-swift, and the link and backup it keeps
+/Memos.xcworkspace/
+/.local/
+
 # Local scratch
 _tmp/
 _local/
