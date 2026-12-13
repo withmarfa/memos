@@ -39,7 +39,7 @@ Cloud's build number is the only distribution counter, and the build number in `
 
 1. Bump `MARKETING_VERSION` in `project.yml`, run `xcodegen generate`, and commit the generated files. Run `scripts/validate-release.sh vX.Y.Z` with the matching version.
 2. Merge the pull request after CI passes. Create the matching `vX.Y.Z` tag on `main` and push the tag.
-3. The **Release** GitHub Actions workflow publishes the GitHub Release for the tag with generated notes. It fails if the tag doesn't match `MARKETING_VERSION` or isn't on `main`. Xcode Cloud starts from the same tag, archives the app, uploads it, and distributes it to internal testers. Confirm that the Cloud run used the tagged commit, then check App Store Connect for successful processing and availability to **Internal Testers**.
+3. The **Release** GitHub Actions workflow checks that the tag matches `MARKETING_VERSION` and is on `main`, builds the Release app (CI skips that build for a change that cannot affect it, as [DEVELOPMENT.md](DEVELOPMENT.md) describes), and then publishes the GitHub Release for the tag with generated notes. It publishes nothing if a step fails. Xcode Cloud starts from the same tag, archives the app, uploads it, and distributes it to internal testers. Confirm that the Cloud run used the tagged commit, then check App Store Connect for successful processing and availability to **Internal Testers**.
 4. Install the build through TestFlight on the isolated test machine, and verify the version, app behavior, and library. A release is complete only after this check.
 5. To publish on the App Store, submit the processed build for review in App Store Connect. The repository holds no listing text or screenshots; `scripts/screenshots.sh` prepares sample content for taking them.
 

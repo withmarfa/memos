@@ -82,29 +82,38 @@ A test that needs another app in front, such as the global shortcut test, activa
 
 ## Continuous integration
 
-`.github/workflows/ci.yml` runs on GitHub-hosted workers on pull requests, on every push to `main` and by hand with `workflow_dispatch`. A public pull request never runs on a personal runner, and the macOS lanes fail at once on any runner that is not GitHub-hosted. `.github/workflows/codeql.yml` scans the workflows and `editor/` on pull requests, on `main` and weekly, and starts no run for a change to only Markdown, `LICENSE` or `.codex/`; the Swift sources are not scanned. `.github/workflows/release.yml` publishes the GitHub Release for a `vX.Y.Z` tag, as [RELEASING.md](RELEASING.md) describes.
+`.github/workflows/ci.yml` runs on GitHub-hosted workers on pull requests, on every push to `main` and by hand with `workflow_dispatch`. A public pull request never runs on a personal runner, and the macOS lanes fail at once on any runner that is not GitHub-hosted. `.github/workflows/codeql.yml` scans the workflows and `editor/` on pull requests, on `main` and weekly, and starts no run for a change to only Markdown, `LICENSE` or `.codex/`; the Swift sources are not scanned. `.github/workflows/release.yml` builds the Release app for a `vX.Y.Z` tag and then publishes the GitHub Release, as [RELEASING.md](RELEASING.md) describes.
 
 | Job | Runs on | What it checks |
 | --- | --- | --- |
-| `Changes` | Linux | `scripts/ci-scope.mjs` reads the diff of a pull request. A change to only `README.md`, `AGENTS.md`, `CLAUDE.md`, `DEVELOPMENT.md`, `RELEASING.md`, `.codex/` or `.gitignore` runs no lane below. A push or a manual run always runs every lane. |
+| `Changes` | Linux | `scripts/ci-scope.mjs` reads the diff of a pull request, and of a push for `Release build`. A change to only `README.md`, `AGENTS.md`, `CLAUDE.md`, `DEVELOPMENT.md`, `RELEASING.md`, `.codex/` or `.gitignore` runs no lane below. A push or a manual run runs every lane, except that a push skips `Release build` by the rule below. |
 | `Editor` | Linux | Format, typecheck, tests and build of `editor/` |
 | `App` | macOS | Checks the generated project, builds the Debug app and runs the `Full` plan. Starts when `Editor` passes. |
 | `UI` | macOS | Builds the Debug app and runs the `UI` plan in its own hosted session, without `StorageSettingsUITests`. Starts when `Editor` passes, beside `App`. |
-| `Release build` | macOS | Builds the Release app. Runs only on a push to `main` or a manual run, never on a pull request. Starts when `Editor` passes, beside `App` and `UI`. |
+| `Release build` | macOS | Builds the Release app. Runs on a ready pull request or a push to `main` only when the change can break what only a Release build compiles, and always on a manual run. Starts when `Editor` passes, beside `App` and `UI`. |
 | `CI result` | Linux | The one required check. It passes when every lane succeeded or was skipped by scope or by event. |
 
 `App`, `UI` and `Release build` each build what they need, so none waits for another.
 
-A new push cancels the running checks of its pull request. A run on `main` is never cancelled once it starts. A newer push to `main` waits behind it and may replace an older run that is still waiting, which loses nothing because every push runs every lane on the whole tree. A draft pull request runs only `Editor`, and its roll-up reports as `Draft CI`, so the required `CI result` stays pending until the pull request is ready. A failed `Editor` skips the macOS lanes and fails the roll-up. Test output shows in the job log as the tests run. Logs and result bundles upload only on failure, and expire after 7 days. Test screenshots and hierarchies are kept only for tests that fail.
+`Release build` runs when a change touches one of these, as `needsRelease` in `scripts/ci-scope.mjs` decides, with `scripts/ci-scope.test.mjs` pinning each rule:
+
+- `project.yml`, `Memos.xcodeproj/` (which holds the package lock), `Config/`, `App/Info.plist` and `App/Memos.entitlements`: the signing, identity, plist, entitlement and dependency settings of a distribution build.
+- `App/Resources/AppIcon.icon/`, which only Release compiles; Debug uses `AppIconDEV.icon`.
+- `ci_scripts/`, `scripts/archive-testflight.sh`, `scripts/validate-release.sh`, `scripts/render-local-signing.sh`, `scripts/upload-testflight.py`, `.github/workflows/ci.yml` and `.github/actions/`: the code that builds or ships the Release app.
+- A Swift file in `App/` or `Core/` that mentions `DEBUG`, because Release compiles its other branch.
+
+Any other change skips it, and the roll-up still passes. A Swift file that uses a Debug-only symbol with no `DEBUG` condition of its own, or code that compiles in Debug and fails only under Release optimization, is not found until a tag: the `Release` workflow builds the Release app before it publishes the GitHub Release, and Xcode Cloud archives it from the same tag.
+
+A new push cancels the running checks of its pull request. A run on `main` is never cancelled once it starts. A newer push to `main` waits behind it and may replace an older run that is still waiting, which loses nothing because every lane but `Release build` covers the whole tree, and a change that needs `Release build` had it on its pull request. A draft pull request runs only `Editor`, and its roll-up reports as `Draft CI`, so the required `CI result` stays pending until the pull request is ready. A failed `Editor` skips the macOS lanes and fails the roll-up. Test output shows in the job log as the tests run. Logs and result bundles upload only on failure, and expire after 7 days. Test screenshots and hierarchies are kept only for tests that fail.
 
 A run that Dependabot starts (it opens, pushes to or rebases a pull request) is held: every job a pull request starts in `ci.yml` and `codeql.yml` is skipped, so it takes no runner, and the skipped roll-up is never named `CI result`, so the required `CI result` stays expected and blocks a merge. To check a Dependabot pull request, start a run yourself with `gh pr ready --undo <number> && gh pr ready <number>`, or push a commit to its branch. Rerunning a held run leaves it held. Don't close and reopen the pull request, because closing it makes Dependabot drop the update.
 
-The `main` run covers what a pull request leaves out: the Release build and the `UI` tests that cheaper tests cover. A pull request skips `testWrappedSelectionAndUnclosedWikiLinkSurviveRelaunch`, because `InkKitBridgeTests` checks the caret and selection in the bundled editor, and other UI tests cover pasting, copying and relaunching. The ruleset requires `CI result` but not an up-to-date branch, because `main` is tested after every merge. A red `main` is fixed forward at once.
+The `main` run covers what a pull request leaves out: the `UI` tests that cheaper tests cover, and the Release build for a change that needs it, which its pull request built too. A pull request skips `testWrappedSelectionAndUnclosedWikiLinkSurviveRelaunch`, because `InkKitBridgeTests` checks the caret and selection in the bundled editor, and other UI tests cover pasting, copying and relaunching. The ruleset requires `CI result` but not an up-to-date branch, because `main` is tested after every merge. A red `main` is fixed forward at once.
 
 CI never retries a test: a test that fails fails the run. A flaky test gets an issue and a fix at its cause, such as a wait for a readiness signal, never a retry or a longer timeout.
 
 ### Run times
 
-- In three runs on 1 December 2026, after the lanes began to run side by side, `App` took 14 minutes, `UI` 16 to 19 minutes and `Release build` (on the two runs that built it) 16 to 21 minutes, so a full run takes about as long as its slowest lane. `Editor` takes under a minute, and a prose-only change runs no lane.
+- In 22 runs on `main` from 1 to 12 December 2026, with the lanes side by side and `Release build` on every push, `Release build` took a median of 24 minutes (90th percentile 27), `UI` 18.5 (20) and `App` 16 (17) minutes. A run took a median of 27 minutes from its first job start to its last job end (90th percentile 38), and 20 minutes (90th percentile 34) without `Release build`, because `UI` is then the slowest lane. `Editor` takes under a minute, and a prose-only change runs no lane.
 - The limits are 30 minutes for `UI` and `App` and 40 minutes for `Release build`.
 - The global shortcut test still waits about 10 seconds for each key it sends to another app while Memos takes the key: XCTest waits for the targeted app to become idle, and no setting removes the wait. Keep such keys to a minimum in new tests.
