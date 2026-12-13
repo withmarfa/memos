@@ -9,8 +9,11 @@ case "$mode" in
 esac
 
 xcodegen generate -q
+# scripts/local-marfa-swift.sh makes the workspace, which builds against a local marfa-swift.
+container=(-project Memos.xcodeproj)
+[[ -d Memos.xcworkspace ]] && container=(-workspace Memos.xcworkspace)
 mkdir -p build/Dev
-xcodebuild -project Memos.xcodeproj -scheme Memos -configuration Debug -destination 'platform=macOS' \
+xcodebuild "${container[@]}" -scheme Memos -configuration Debug -destination 'platform=macOS' \
   -derivedDataPath build/Dev -showBuildSettings -json > build/Dev/settings.json
 read -r app_id < <(python3 -c 'import json; print(next(x["buildSettings"]["PRODUCT_BUNDLE_IDENTIFIER"] for x in json.load(open("build/Dev/settings.json")) if x["target"] == "Memos"))')
 app_path=$(python3 -c 'import json; s=next(x["buildSettings"] for x in json.load(open("build/Dev/settings.json")) if x["target"] == "Memos"); print(s["TARGET_BUILD_DIR"]+"/"+s["FULL_PRODUCT_NAME"])')
@@ -22,7 +25,7 @@ signing=()
 if [[ ! -f Config/Local.xcconfig ]]; then
   signing=(CODE_SIGNING_ALLOWED=YES CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM=)
 fi
-xcodebuild -project Memos.xcodeproj -scheme Memos -configuration Debug -destination 'platform=macOS' \
+xcodebuild "${container[@]}" -scheme Memos -configuration Debug -destination 'platform=macOS' \
   -derivedDataPath build/Dev "${signing[@]}" build -quiet
 [[ "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app_path/Contents/Info.plist")" == "$app_id" ]]
 print -- "Built: $app_path"
