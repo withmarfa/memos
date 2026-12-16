@@ -770,7 +770,9 @@ final class Flag: Sendable {
         #expect(try await store.list(matching: nil).map(\.markdown) == ["Typed after\n"])
         let held = await store.status()
         #expect(held.problem == "Marfa is holding back a change until it can take it.")
-        #expect(held.stuck == [.heldBack: 1])
+        // marfa-swift 0.0.154 stands the later edit `waitsOn` the held one, though the core sends it
+        // (queue-and-verdicts/answer-frees-follower), so both are counted.
+        #expect(held.stuck == [.heldBack: 2])
 
         fake.verdict = { _ in .accepted }
         await store.sendNow()
@@ -1637,6 +1639,7 @@ final class Flag: Sendable {
         let (store, fake, cache) = try await MarfaFixture.store(items: memos)
         defer { try? FileManager.default.removeItem(at: cache) }
         let ids = try memos.map { try #require(UUID(uuidString: $0.id)) }
+        for id in ids { _ = try #require(try await store.get(id)) }
         let refusedTag = memos[0].id, refusedDelete = memos[1].id, heldDelete = memos[2].id, unpermittedTag = memos[3].id
         let spentEdit = memos[4].id
         fake.verdict = { write in

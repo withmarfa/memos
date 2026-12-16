@@ -1452,7 +1452,9 @@ actor MarfaMemoStore: MemoStore, ImageStore {
             return
         }
         let writes = all.filter { !beingLetGo($0) }
-        let standings = driver?.standings(of: writes) ?? [:]
+        // Before `start` there is no driver to ask, and nothing has been sent, so every unanswered write can still go.
+        let standings = driver?.standings(of: writes)
+            ?? Dictionary(writes.filter { $0.verdict == nil }.map { ($0.id, WriteStanding.willSend) }, uniquingKeysWith: { first, _ in first })
         let refusedItems = await refusedCreates(in: writes)
         guard generation == refreshGeneration else {
             await deferToNewer(generation)
