@@ -53,7 +53,7 @@ struct StoragePreview {
         case "offline":
             return StoragePreview(content: content(MarfaStatus(connection: .offline, unsent: 3, waiting: 3)), dialog: .none)
         case "held":
-            let held = MarfaStatus(connection: .following, unsent: 2, stuck: [.refused: 2, .tagsOrImages: 1, .heldBack: 1, .signIn: 1, .needsPermission: 1, .sourceUnclaimed: 1])
+            let held = MarfaStatus(connection: .following, unsent: 2, stuck: [.refused: 2, .tagsOrImages: 1, .heldBack: 1, .spentAgain: 1, .signIn: 1, .needsPermission: 1, .sourceUnclaimed: 1])
             return StoragePreview(content: content(held), dialog: .none)
         case "restoring":
             return StoragePreview(content: content(MarfaStatus(connection: .following, unsent: 0, restoring: .library)), dialog: .none)

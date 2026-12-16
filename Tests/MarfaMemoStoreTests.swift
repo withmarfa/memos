@@ -835,7 +835,7 @@ final class Flag: Sendable {
         (.blocked(reason: .credentialRefused, refusal: MarfaStandingsTests.grant), [.needsPermission: 2],
          ["Memos doesn't have permission to send 2 changes. Sign in again and allow what Memos asks for."]),
         // The driver releases a spent key once; the fake spends the fresh key too.
-        (.blocked(reason: .keySpent), [.heldBack: 2], ["2 changes couldn't be sent to Marfa. Memos keeps their text on this Mac."]),
+        (.blocked(reason: .keySpent), [.spentAgain: 2], ["2 changes couldn't be sent to Marfa yet. Memos tries again the next time it opens."]),
     ])
     func changesThatCantBeSentAreCountedByWhy(create: Verdict, stuck: [MarfaStatus.Stuck: Int], lines: [String]) async throws {
         let (store, fake, cache) = try await MarfaFixture.store()
@@ -880,6 +880,8 @@ final class Flag: Sendable {
         #expect(lines([.refused: 2]) == ["Marfa didn't accept 2 changes. Their memos stay on this Mac, marked as not sent, and are sent again when you change them."])
         #expect(lines([.heldBack: 1]) == ["1 change couldn't be sent to Marfa. Memos keeps its text on this Mac."])
         #expect(lines([.heldBack: 3]) == ["3 changes couldn't be sent to Marfa. Memos keeps their text on this Mac."])
+        #expect(lines([.spentAgain: 1]) == ["1 change couldn't be sent to Marfa yet. Memos tries again the next time it opens."])
+        #expect(lines([.spentAgain: 3]) == ["3 changes couldn't be sent to Marfa yet. Memos tries again the next time it opens."])
         #expect(lines([.signIn: 1]) == ["1 change is waiting. Sign in again to send it."])
         #expect(lines([.signIn: 2]) == ["2 changes are waiting. Sign in again to send them."])
         #expect(lines([.needsPermission: 1]) == ["Memos doesn't have permission to send 1 change. Sign in again and allow what Memos asks for."])
@@ -1666,7 +1668,28 @@ final class Flag: Sendable {
         #expect(letGo.count == 2)
         let status = await store.status()
         #expect(status.letGoOnceShown == letGo)
-        #expect(status.stuck == [.tagsOrImages: 1, .deletes: 1, .heldForOtherInstance: 1, .needsPermission: 1, .heldBack: 1])
+        #expect(status.stuck == [.tagsOrImages: 1, .deletes: 1, .heldForOtherInstance: 1, .needsPermission: 1, .spentAgain: 1])
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func everyKindOfWriteSpentAgainIsCountedAsSuchAndNeverLetGo() async throws {
+        let memos = (0..<3).map { MarfaFixture.item("Memo \($0)\n") }
+        let (store, fake, cache) = try await MarfaFixture.store(items: memos)
+        defer { try? FileManager.default.removeItem(at: cache) }
+        let ids = try memos.map { try #require(UUID(uuidString: $0.id)) }
+        for id in ids { _ = try #require(try await store.get(id)) }
+        fake.verdict = { _ in .blocked(reason: .keySpent) }
+        try await store.delete(ids[0])
+        _ = try await store.setFavorite(ids[1], true)
+        _ = try await store.update(ids[2], markdown: "Spent twice\n")
+        await store.sendNow()
+        await store.sendNow()
+        await store.sendNow()
+
+        let status = await store.status()
+        #expect(status.stuck == [.spentAgain: 3])
+        #expect(status.letGoOnceShown.isEmpty)
+        #expect(status.stuckLines == ["3 changes couldn't be sent to Marfa yet. Memos tries again the next time it opens."])
     }
 
     @Test func thePlaceKeepsOnlyNotes() throws {
