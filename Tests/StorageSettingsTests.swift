@@ -213,6 +213,13 @@ import Testing
         #expect(content.status == StorageContent.Status(text: "Sign in to send your changes.", light: .orange, needsSignIn: true))
     }
 
+    @Test func aChangeThatNeedsPermissionOffersASignIn() {
+        let content = Self.content(MarfaStatus(connection: .following, unsent: 1, stuck: [.needsPermission: 1]))
+        #expect(content.status == StorageContent.Status(text: "1 change not sent", light: .orange, needsSignIn: true))
+        let unclaimed = Self.content(MarfaStatus(connection: .following, unsent: 1, stuck: [.sourceUnclaimed: 1]))
+        #expect(unclaimed.status == StorageContent.Status(text: "1 change not sent", light: .orange))
+    }
+
     @Test func aProblemTheCopyReportsIsShown() {
         let content = Self.content(MarfaStatus(connection: .offline, unsent: 0, problem: "Memos couldn't read your sign-in."))
         #expect(content.problem == "Memos couldn't read your sign-in.")

@@ -77,7 +77,7 @@ struct MarfaStatus: Equatable, Sendable {
 
     // Declaration order is the order Settings lists them.
     enum Stuck: CaseIterable, Sendable {
-        case refused, tagsOrImages, deletes, heldBack, heldForOtherInstance, signIn
+        case refused, tagsOrImages, deletes, heldBack, spentAgain, heldForOtherInstance, signIn, needsPermission, sourceUnclaimed
     }
 
     var connection: Connection
@@ -102,17 +102,28 @@ struct MarfaStatus: Equatable, Sendable {
             case .tagsOrImages: one
                 ? "Marfa doesn't have 1 change to a memo's tags or images."
                 : "Marfa doesn't have \(changes) to memos' tags or images."
-            // A refused or held delete is let go of once Settings has shown it, so the memo shows as Marfa holds it.
+            // A refused or held delete is let go of once Settings has shown it, so the memo shows as Marfa holds it; one held for
+            // another instance stays counted.
             case .deletes: one
                 ? "Marfa didn't delete 1 memo, so it's still there."
                 : "Marfa didn't delete \(count) memos, so they're still there."
             // Memos never releases a held write. A held edit becomes a memo of its own; a held new memo stays as it is.
             case .heldBack: "\(changes) couldn't be sent to Marfa. Memos keeps \(one ? "its" : "their") text on this Mac."
+            // A write on a spent key the driver already released once, whatever its kind; Memos tries it again once the store opens.
+            case .spentAgain:
+                "\(changes) couldn't be sent to Marfa yet. Memos tries again the next time it opens."
             // A delete or restore made for another instance holds no text, and never reaches the one now there.
             case .heldForOtherInstance: one
                 ? "1 change was made for another Marfa instance and won't be sent to the one now there."
                 : "\(changes) were made for another Marfa instance and won't be sent to the one now there."
             case .signIn: one ? "1 change is waiting. Sign in again to send it." : "\(changes) are waiting. Sign in again to send them."
+            // An app's grant grows only when it signs in again and the owner approves (docs.marfa.so/build/change-a-type).
+            case .needsPermission: one
+                ? "Memos doesn't have permission to send 1 change. Sign in again and allow what Memos asks for."
+                : "Memos doesn't have permission to send \(changes). Sign in again and allow what Memos asks for."
+            case .sourceUnclaimed: one
+                ? "1 change can't be sent until the owner of your Marfa allows the key Memos signs in with to use its source."
+                : "\(changes) can't be sent until the owner of your Marfa allows the key Memos signs in with to use their sources."
             }
         }
     }
@@ -1445,34 +1456,20 @@ actor MarfaMemoStore: MemoStore, ImageStore {
             return
         }
         let writes = all.filter { !beingLetGo($0) }
-        let unsent = writes.filter {
-            switch $0.verdict {
-            case nil, .blocked?: true
-            default: false
-            }
-        }.count
-        let byID = Dictionary(writes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        // Before `start` there is no driver to ask, and nothing has been sent, so every unanswered write can still go.
+        let standings = driver?.standings(of: writes)
+            ?? Dictionary(writes.filter { $0.verdict == nil }.map { ($0.id, WriteStanding.willSend) }, uniquingKeysWith: { first, _ in first })
         let refusedItems = await refusedCreates(in: writes)
         guard generation == refreshGeneration else {
             await deferToNewer(generation)
             return
         }
-        var stuck: [MarfaStatus.Stuck: Int] = [:]
-        var waiting = 0
-        var shown: Set<String> = []
-        for write in writes {
-            if let reason = Self.stuck(write, in: byID, refused: refusedItems, seen: []) {
-                stuck[reason, default: 0] += 1
-                if reason == .tagsOrImages || reason == .deletes, write.verdict != nil, !Self.heldForAnotherInstance(write) { shown.insert(write.id) }
-            } else if write.verdict == nil || Self.onSpentKey(write) {
-                waiting += 1
-            }
-        }
+        let count = Self.count(writes, standings: standings, refusedItems: refusedItems)
         let favoriteNotSaved = Self.favoritesNotSaved(in: writes)
-        self.unsent = unsent
-        self.waiting = waiting
-        self.stuck = stuck
-        self.shownThenLetGo = shown
+        self.unsent = count.unsent
+        self.waiting = count.waiting
+        self.stuck = count.stuck
+        self.shownThenLetGo = count.letGoOnceShown
         self.favoriteNotSaved = favoriteNotSaved
         refreshGate.settle(generation)
     }
@@ -1509,40 +1506,72 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         await refreshGate.wait(after: generation, onWait: refreshWaiting)
     }
 
-    // A write waiting behind another can't go for the reason that one can't, except behind a write it only follows that
-    // is held back for another reason: the core sends it (queue-and-verdicts/answer-frees-follower). A write on a spent
-    // key can go: the driver releases it under a fresh key.
-    private static func stuck(_ write: QueuedWrite, in writes: [String: QueuedWrite], refused: Set<String>,
-                              seen: Set<String>) -> MarfaStatus.Stuck? {
-        switch write.verdict {
-        case .blocked(.instanceChanged, _)?:
-            if isTagOrImage(write) && !(write.itemId.map(refused.contains) ?? false) { return .tagsOrImages }
+    struct UnsentCount: Equatable {
+        var unsent = 0
+        var waiting = 0
+        var stuck: [MarfaStatus.Stuck: Int] = [:]
+        var letGoOnceShown: Set<String> = []
+    }
+
+    static func count(_ writes: [QueuedWrite], standings: [String: WriteStanding], refusedItems: Set<String>) -> UnsentCount {
+        let byID = Dictionary(writes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var count = UnsentCount()
+        for write in writes {
+            if letGoOnceShown(write, refusedItems: refusedItems) { count.letGoOnceShown.insert(write.id) }
+            guard let standing = standings[write.id] else { continue }
+            if standing != .refused, standing != .dead { count.unsent += 1 }
+            if let reason = stuck(write, standing, in: byID, standings: standings, refusedItems: refusedItems) {
+                count.stuck[reason, default: 0] += 1
+            } else if case .waitsOn = standing {
+                count.waiting += 1
+            } else if standing.willBeSent {
+                count.waiting += 1
+            }
+        }
+        return count
+    }
+
+    private static func stuck(_ write: QueuedWrite, _ standing: WriteStanding, in writes: [String: QueuedWrite],
+                              standings: [String: WriteStanding], refusedItems: Set<String>) -> MarfaStatus.Stuck? {
+        switch standing {
+        case .willSend, .willRelease: nil
+        case .waitsForSignIn: .signIn
+        case .needsPermission: .needsPermission
+        case .sourceUnclaimed: .sourceUnclaimed
+        case .refused, .dead, .blocked: held(write, refusedItems: refusedItems)
+        // marfa-swift 0.0.154 names the write at the end of the chain, never one that itself waits on another.
+        case .waitsOn(let id):
+            if let root = writes[id], let rootStanding = standings[id] {
+                stuck(root, rootStanding, in: writes, standings: standings, refusedItems: refusedItems)
+            } else {
+                nil
+            }
+        }
+    }
+
+    private static func held(_ write: QueuedWrite, refusedItems: Set<String>) -> MarfaStatus.Stuck? {
+        if onSpentKey(write) { return .spentAgain }
+        let tagOrImage = isTagOrImage(write) && !(write.itemId.map(refusedItems.contains) ?? false)
+        if heldForAnotherInstance(write) {
+            if tagOrImage { return .tagsOrImages }
             return write.kind == .createItem || write.kind == .updateItem ? .heldBack : .heldForOtherInstance
-        case .blocked(.credentialRefused, _)?: return .signIn
-        case .blocked(.keySpent, _)?: return nil
-        case .refused?, .blocked?, .dead?:
-            if deletedAlready(write.kind, write.verdict) { return nil }
-            if write.kind == .deleteItem { return .deletes }
-            if isTagOrImage(write), !(write.itemId.map(refused.contains) ?? false) { return .tagsOrImages }
-            if case .refused? = write.verdict { return .refused }
-            return .heldBack
-        case .accepted?, .merged?, .conflicted?: return nil
-        case nil:
-            guard write.waiting else { return nil }
-            let seen = seen.union([write.id])
-            let depended = write.dependsOn.filter { !seen.contains($0) }.compactMap { writes[$0] }.filter { ahead in
-                switch ahead.verdict {
-                case nil, .blocked?: true
-                default: false
-                }
-            }
-            let followed = [write.follows].compactMap(\.self).filter { !seen.contains($0) }.compactMap { writes[$0] }.filter { ahead in
-                switch ahead.verdict {
-                case nil, .blocked(.credentialRefused, _)?, .blocked(.keySpent, _)?: true
-                default: false
-                }
-            }
-            return (depended + followed).lazy.compactMap { stuck($0, in: writes, refused: refused, seen: seen) }.first
+        }
+        if deletedAlready(write.kind, write.verdict) { return nil }
+        if write.kind == .deleteItem { return .deletes }
+        if tagOrImage { return .tagsOrImages }
+        if case .refused? = write.verdict { return .refused }
+        return .heldBack
+    }
+
+    // Reads the verdict, not the standing: a write on a spent key the driver already released once stands blocked, and
+    // must never be let go of here.
+    private static func letGoOnceShown(_ write: QueuedWrite, refusedItems: Set<String>) -> Bool {
+        switch write.verdict {
+        case nil, .accepted?, .merged?, .conflicted?, .blocked(.credentialRefused, _)?, .blocked(.keySpent, _)?,
+             .blocked(.instanceChanged, _)?:
+            false
+        case .refused?, .dead?, .blocked?:
+            [.tagsOrImages, .deletes].contains(held(write, refusedItems: refusedItems))
         }
     }
 

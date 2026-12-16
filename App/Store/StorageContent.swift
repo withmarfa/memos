@@ -81,7 +81,7 @@ struct StorageContent: Equatable {
         guard let marfa else { return Status(text: "Connecting…") }
         let waiting = marfa.waiting
         let held = marfa.stuck.values.reduce(0, +)
-        let forSignIn = marfa.stuck[.signIn] ?? 0
+        let forSignIn = (marfa.stuck[.signIn] ?? 0) + (marfa.stuck[.needsPermission] ?? 0)
         let changes = waiting == 1 ? "1 change" : "\(waiting) changes"
         var status: Status
         switch marfa.connection {
@@ -102,7 +102,7 @@ struct StorageContent: Equatable {
         case .needsSignIn:
             status = Status(text: waiting + forSignIn > 0 ? "Sign in to send your changes." : "Sign in to Marfa again.", light: .orange)
         }
-        // A change Marfa refused for its credential goes only after a new sign-in, whatever the connection.
+        // A change Marfa refused for the sign-in or a permission goes only after a new sign-in, whatever the connection.
         status.needsSignIn = marfa.connection == .needsSignIn || forSignIn > 0
         return status
     }
