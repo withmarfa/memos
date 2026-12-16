@@ -1527,7 +1527,6 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         return count
     }
 
-    // A write held behind another is counted for the reason the write at the end of its chain is.
     private static func stuck(_ write: QueuedWrite, _ standing: WriteStanding, in writes: [String: QueuedWrite],
                               standings: [String: WriteStanding], refusedItems: Set<String>) -> MarfaStatus.Stuck? {
         switch standing {
@@ -1536,17 +1535,14 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         case .needsPermission: .needsPermission
         case .sourceUnclaimed: .sourceUnclaimed
         case .refused, .dead, .blocked: held(write, refusedItems: refusedItems)
+        // marfa-swift 0.0.154 names the write at the end of the chain, never one that itself waits on another.
         case .waitsOn(let id):
-            if let root = writes[id], let rootStanding = standings[id], !Self.isWaitsOn(rootStanding) {
+            if let root = writes[id], let rootStanding = standings[id] {
                 stuck(root, rootStanding, in: writes, standings: standings, refusedItems: refusedItems)
             } else {
                 nil
             }
         }
-    }
-
-    private static func isWaitsOn(_ standing: WriteStanding) -> Bool {
-        if case .waitsOn = standing { true } else { false }
     }
 
     private static func held(_ write: QueuedWrite, refusedItems: Set<String>) -> MarfaStatus.Stuck? {
