@@ -102,6 +102,7 @@ struct StorageContent: Equatable {
         case .needsSignIn:
             status = Status(text: waiting + forSignIn > 0 ? "Sign in to send your changes." : "Sign in to Marfa again.", light: .orange)
         }
+        // A change Marfa refused for the sign-in or a permission goes only after a new sign-in, whatever the connection.
         status.needsSignIn = marfa.connection == .needsSignIn || forSignIn > 0
         return status
     }

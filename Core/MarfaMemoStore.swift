@@ -98,15 +98,18 @@ struct MarfaStatus: Equatable, Sendable {
             case .refused: one
                 ? "Marfa didn't accept 1 change. Its memo stays on this Mac, marked as not sent, and is sent again when you change it."
                 : "Marfa didn't accept \(changes). Their memos stay on this Mac, marked as not sent, and are sent again when you change them."
-            // A refused or held change is let go of once Settings has shown it; one held for another instance stays counted.
+            // A refused or held change is let go of once Settings has shown it; one held for another instance or on a spent key
+            // stays counted.
             case .tagsOrImages: one
                 ? "Marfa doesn't have 1 change to a memo's tags or images."
                 : "Marfa doesn't have \(changes) to memos' tags or images."
-            // A refused or held delete is let go of once Settings has shown it, so the memo shows as Marfa holds it.
+            // A refused or held delete is let go of once Settings has shown it, so the memo shows as Marfa holds it; one on a
+            // spent key stays counted.
             case .deletes: one
                 ? "Marfa didn't delete 1 memo, so it's still there."
                 : "Marfa didn't delete \(count) memos, so they're still there."
-            // Memos never releases a held write. A held edit becomes a memo of its own; a held new memo stays as it is.
+            // Memos never releases a held write. A held edit becomes a memo of its own, and one on a spent key stays the memo's
+            // text; a held new memo stays as it is.
             case .heldBack: "\(changes) couldn't be sent to Marfa. Memos keeps \(one ? "its" : "their") text on this Mac."
             // A delete or restore made for another instance holds no text, and never reaches the one now there.
             case .heldForOtherInstance: one
