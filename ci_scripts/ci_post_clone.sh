@@ -26,5 +26,7 @@ MEMOS_DISTRIBUTION_PROFILE =
 SETTINGS
 
 export HOMEBREW_NO_AUTO_UPDATE=1
+# Parallel downloads can collide on the Cloud worker and fail the install.
+export HOMEBREW_DOWNLOAD_CONCURRENCY=1
 command -v node >/dev/null || brew install node
 command -v pnpm >/dev/null || brew install pnpm
