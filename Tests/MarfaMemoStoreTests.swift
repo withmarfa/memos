@@ -770,7 +770,7 @@ final class Flag: Sendable {
         #expect(try await store.list(matching: nil).map(\.markdown) == ["Typed after\n"])
         let held = await store.status()
         #expect(held.problem == "Marfa is holding back a change until it can take it.")
-        // marfa-swift 0.0.154 stands the later edit `waitsOn` the held one, though the core sends it
+        // marfa-swift 0.0.191 stands the later edit `waitsOn` the held one, though the core sends it
         // (queue-and-verdicts/answer-frees-follower), so both are counted.
         #expect(held.stuck == [.heldBack: 2])
 

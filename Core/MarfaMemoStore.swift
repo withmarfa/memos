@@ -1539,7 +1539,7 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         case .needsPermission: .needsPermission
         case .sourceUnclaimed: .sourceUnclaimed
         case .refused, .dead, .blocked: held(write, refusedItems: refusedItems)
-        // marfa-swift 0.0.154 names the write at the end of the chain, never one that itself waits on another.
+        // marfa-swift 0.0.191 names the write at the end of the chain, never one that itself waits on another.
         case .waitsOn(let id):
             if let root = writes[id], let rootStanding = standings[id] {
                 stuck(root, rootStanding, in: writes, standings: standings, refusedItems: refusedItems)

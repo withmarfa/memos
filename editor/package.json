@@ -2,7 +2,7 @@
   "name": "editor",
   "private": true,
   "type": "module",
-  "packageManager": "pnpm@11.0.9",
+  "packageManager": "pnpm@12.31.0",
   "scripts": {
     "dev": "vite",
     "build": "vite build && node scripts/copy-inkkit-notices.mjs",
@@ -15,12 +15,12 @@
     "@withmarfa/inkkit": "0.8.11"
   },
   "devDependencies": {
-    "@types/node": "^26.6.2",
-    "jsdom": "^31.0.1",
-    "prettier": "^3.9.8",
-    "typescript": "^7.0.2",
-    "vite": "^8.3.7",
-    "vite-plugin-singlefile": "^2.3.3",
+    "@types/node": "^26.6.12",
+    "jsdom": "^31.3.0",
+    "prettier": "^3.10.3",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6",
+    "vite-plugin-singlefile": "^2.3.4",
     "vitest": "^5.1.2"
   }
 }
