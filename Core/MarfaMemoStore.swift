@@ -289,10 +289,6 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         counting = Task { [weak self] in
             for await _ in changes { await self?.countsChanged() }
         }
-        // The driver releases a write left on a spent key only after a drain of its own.
-        if hasServer, (try? await copy.queue.all())?.contains(where: Self.onSpentKey) == true {
-            Task { await driver.sendNow() }
-        }
         await restore()
     }
 
@@ -423,7 +419,6 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         if case .following = update.connection { keyRefused = false }
         if case .keyRefused = update.connection { keyRefused = true }
         if update.connection == .following, before.0 != .following {
-            if hasServer, let driver { Task { await driver.sendNow() } }
             if restoring { fillForPlace() }
         }
         if restoring, !filling, placeFill == nil, update.connection == .following, await sliceIsRight() {
