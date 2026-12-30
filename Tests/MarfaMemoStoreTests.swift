@@ -235,6 +235,41 @@ final class Flag: Sendable {
         #expect(fake.writes.allSatisfy { $0.verdict == .accepted })
     }
 
+    @Test func anEditRefusedAsTheAppQuitIsKeptAtTheNextLaunch() async throws {
+        let seeded = MarfaFixture.item("Before\n")
+        let fake = WorkingCopy.fake(items: [seeded], itemTypes: [try await MarfaFixture.noteType()])
+        fake.verdict = { _ in .refused(MarfaFixture.gone) }
+        _ = try await fake.copy.items.update(
+            seeded.id, Edit(properties: ["body": .string("Typed as the app quit\n")], baseVersion: seeded.version))
+        _ = try await fake.copy.queue.drain()
+        fake.verdict = { _ in .accepted }
+
+        let store = try await Self.launched(over: fake)
+        try await waitUntil {
+            try await store.list(matching: nil).contains { $0.id.marfaID != seeded.id && $0.markdown == "Typed as the app quit\n" }
+        }
+    }
+
+    @Test func aMemoRefusedForAPermissionIsSentAtTheNextLaunchOnceItIsGiven() async throws {
+        let fake = WorkingCopy.fake(items: [], itemTypes: [try await MarfaFixture.noteType()])
+        fake.verdict = { _ in .blocked(reason: .credentialRefused, refusal: MarfaStandingsTests.grant) }
+        _ = try await fake.copy.items.create(Draft(type: MarfaPlace.noteType, properties: ["body": .string("Waiting\n")],
+                                                   tier: .library, id: ItemID.make()))
+        _ = try await fake.copy.queue.drain()
+        fake.verdict = { _ in .accepted }
+
+        let store = try await Self.launched(over: fake)
+        try await waitUntil { await store.status().stuck.isEmpty && fake.writes.allSatisfy { $0.verdict == .accepted } }
+    }
+
+    private static func launched(over fake: FakeCopy) async throws -> MarfaMemoStore {
+        let cache = FileManager.default.temporaryDirectory.appending(path: "marfa-cache-\(UUID().uuidString)")
+        let store = try MarfaMemoStore(copy: fake.copy, place: MarfaFixture.place(), cache: cache, hasServer: true)
+        await store.start()
+        fake.sendUpdate(CopyUpdate(reread: .everything, connection: .following))
+        return store
+    }
+
     @Test func aSlowServerNeverHoldsUpReadsOrWrites() async throws {
         let (store, fake, cache) = try await MarfaFixture.store()
         defer { try? FileManager.default.removeItem(at: cache) }

@@ -419,6 +419,9 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         if case .following = update.connection { keyRefused = false }
         if case .keyRefused = update.connection { keyRefused = true }
         if update.connection == .following, before.0 != .following {
+            // The driver drains here only for a write it would send. This drain also settles an answer that came as the
+            // app quit, and sends a write again whose permission was given since.
+            if hasServer, let driver { Task { await driver.sendNow() } }
             if restoring { fillForPlace() }
         }
         if restoring, !filling, placeFill == nil, update.connection == .following, await sliceIsRight() {
