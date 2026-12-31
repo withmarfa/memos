@@ -42,6 +42,41 @@ import Testing
         """
         #expect(ImageReference.references(in: markdown) == ["images/\(hash).png", "images/\(hash).jpg"])
     }
+
+    @Test(arguments: [
+        (#"![Photo \[1\].png](PATH)"#, "Photo [1].png"),
+        ("![Photo [1].png](PATH)", "Photo [1].png"),
+        (#"![Open \[ only](PATH)"#, "Open [ only"),
+        ("![Open [ only](PATH)", "Open [ only"),
+        (#"![Ends in \\](PATH)"#, #"Ends in \"#),
+        (#"![\\\]](PATH)"#, #"\]"#),
+        ("![Two\\\nlines](PATH)", "Two\\\nlines"),
+        ("![](PATH)", ""),
+        (#"![a\*b \_c\_ C:\d|300](PATH)"#, #"a*b _c_ C:\d"#),
+        (#"| ![Cell\|300](PATH) | b |"#, "Cell"),
+        (#"![Sea \[2\]](PATH "A \"title\" [x] (y)")"#, "Sea [2]"),
+        (#"![Sea \[2\]](<PATH>)"#, "Sea [2]"),
+        (#"![Sea \[2\]]( <PATH> 'Title' )"#, "Sea [2]"),
+        (#"[![Sea \[2\]](PATH)](https://example.com)"#, "Sea [2]"),
+        (#"![not a picture] then ![Sea \[2\]](PATH)"#, "Sea [2]"),
+    ])
+    func aPictureIsFoundWhateverItsDescriptionHolds(markdown: String, description: String) {
+        let path = "images/\(hash).png"
+        #expect(ImageReference.pictures(in: markdown.replacing("PATH", with: path)) == [ImageReference(path: path, alt: description)])
+    }
+
+    @Test func picturesOnOneLineAreEachFound() {
+        let paths = ["a", "b", "c"].map { "images/\(String(repeating: $0, count: 64)).png" }
+        let line = #"![One \[1\]](\#(paths[0])) ![](\#(paths[1])) and ![Three \\](\#(paths[2]))"#
+        #expect(ImageReference.pictures(in: line) == [
+            ImageReference(path: paths[0], alt: "One [1]"), ImageReference(path: paths[1]), ImageReference(path: paths[2], alt: #"Three \"#),
+        ])
+    }
+
+    @Test(arguments: [#"![No](PATH"#, #"![Closed \](PATH)"#, #"[Link \[1\]](PATH)"#])
+    func whatIsNoPictureIsLeft(markdown: String) {
+        #expect(ImageReference.references(in: markdown.replacing("PATH", with: "images/\(hash).png")).isEmpty)
+    }
 }
 
 @Suite struct FolderImageStoreTests {

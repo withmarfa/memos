@@ -68,7 +68,7 @@ import Testing
     @Test func markdownWithPicturesIsAFolderHoldingEachPictureOnce() async throws {
         defer { finish() }
         let one = try await picture(1), two = try await picture(2)
-        let text = "Trip\n\n![Sea](\(one.path))\n\n![](\(two.path))\n\n![Sea|300](\(one.path))\n"
+        let text = "Trip\n\n![Sea](\(one.path))\n\n![Photo \\[1\\].png](\(two.path))\n\n![Sea|300](\(one.path))\n"
         let memo = await open(text)
         let url = folder.appending(path: "Trip")
         memo.model.chooseExport = { request in
@@ -152,11 +152,11 @@ import Testing
         defer { finish() }
         let kept = try await picture(1)
         func missing(_ digit: String) -> String { "images/\(String(repeating: digit, count: 64)).png" }
-        let memo = await open("Trip\n\n![](\(kept.path))\n\n![Sunset|300](\(missing("a")))\n\n![](\(missing("b")))\n")
+        let memo = await open("Trip\n\n![](\(kept.path))\n\n![Sun\\*set \\[1\\]|300](\(missing("a")))\n\n![](\(missing("b")))\n")
         let url = folder.appending(path: "Trip")
         memo.model.chooseExport = { _ in ExportChoice(url: url, format: .markdown) }
         await memo.model.export()
-        #expect(memo.alerts.words == ["2 pictures were left out. “Sunset” and 1 other picture couldn’t be read. The rest of the memo is complete."])
+        #expect(memo.alerts.words == ["2 pictures were left out. “Sun*set [1]” and 1 other picture couldn’t be read. The rest of the memo is complete."])
         #expect(try contents(url) == ["Trip.md", "images", kept.path])
     }
 

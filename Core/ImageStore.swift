@@ -53,7 +53,8 @@ struct ImageReference: Hashable, Sendable {
     }
 
     // nonisolated(unsafe): Regex is not Sendable, but these never change after they are built.
-    nonisolated(unsafe) private static let inMarkdown = /!\[([^\]]*)\]\(\s*<?([^)>\s]+)>?[^)]*\)/
+    nonisolated(unsafe) private static let inMarkdown = /!\[((?:\\[\s\S]|\[(?:\\[\s\S]|[^\[\]\\])*\]|[^\]\\])*)\]\(\s*<?([^)>\s]+)>?[^)]*\)/
+    nonisolated(unsafe) private static let escaped = /\\([!-\/:-@\[-`{-~])/
     // A width rides in the alt text, as in `Sunset|300`.
     nonisolated(unsafe) private static let width = /\|\d{1,5}$/
 
@@ -64,7 +65,7 @@ struct ImageReference: Hashable, Sendable {
         return markdown.matches(of: inMarkdown).compactMap { match in
             let path = String(match.2)
             guard isOurs(path), seen.insert(path).inserted else { return nil }
-            return ImageReference(path: path, alt: String(match.1).replacing(width, with: ""))
+            return ImageReference(path: path, alt: String(match.1.replacing(escaped) { $0.1 }.replacing(width, with: "")))
         }
     }
 }
