@@ -38,9 +38,10 @@ import Testing
         ![](images/\(hash).png)
         ![Sized|400](images/\(hash).jpg)
         ![Elsewhere](https://example.com/shot.png)
-        [Not an image](images/\(hash).gif)
+        ![Elsewhere](https://example.com/images/\(hash).webp)
+        [Only a link](images/\(hash).gif)
         """
-        #expect(ImageReference.references(in: markdown) == ["images/\(hash).png", "images/\(hash).jpg"])
+        #expect(ImageReference.references(in: markdown) == ["images/\(hash).png", "images/\(hash).jpg", "images/\(hash).gif"])
     }
 
     @Test(arguments: [
@@ -73,9 +74,23 @@ import Testing
         ])
     }
 
-    @Test(arguments: [#"![No](PATH"#, #"![Closed \](PATH)"#, #"[Link \[1\]](PATH)"#])
-    func whatIsNoPictureIsLeft(markdown: String) {
-        #expect(ImageReference.references(in: markdown.replacing("PATH", with: "images/\(hash).png")).isEmpty)
+    @Test(arguments: [
+        "Type `![` to add a picture.", "![Open [ only](https://example.com/a.png)", "![", "[![", "![[a] ",
+        String(repeating: "![", count: 20_000), String(repeating: "![[a] ", count: 5_000),
+    ])
+    func noTextBeforeAPictureHidesIt(text: String) {
+        let paths = ["a", "b", "c"].map { "images/\(String(repeating: $0, count: 64)).png" }
+        let markdown = "\(text)\n\n![One](\(paths[0]))\n\n![](\(paths[1])) [link](https://example.com) ![Three](\(paths[2]))\n"
+        #expect(ImageReference.pictures(in: markdown) == [
+            ImageReference(path: paths[0], alt: "One"), ImageReference(path: paths[1]), ImageReference(path: paths[2], alt: "Three"),
+        ])
+    }
+
+    @Test func aLinkToAPictureHasNoDescription() {
+        let paths = ["a", "b"].map { "images/\(String(repeating: $0, count: 64)).png" }
+        #expect(ImageReference.pictures(in: "![One](\(paths[0])) and [a link](\(paths[1]))") == [
+            ImageReference(path: paths[0], alt: "One"), ImageReference(path: paths[1]),
+        ])
     }
 }
 

@@ -53,20 +53,32 @@ struct ImageReference: Hashable, Sendable {
     }
 
     // nonisolated(unsafe): Regex is not Sendable, but these never change after they are built.
-    nonisolated(unsafe) private static let inMarkdown = /!\[((?:\\[\s\S]|\[(?:\\[\s\S]|[^\[\]\\])*\]|[^\]\\])*)\]\(\s*<?([^)>\s]+)>?[^)]*\)/
+    nonisolated(unsafe) private static let name = /images\/[0-9a-f]{64}\.[0-9A-Za-z]+/
     nonisolated(unsafe) private static let escaped = /\\([!-\/:-@\[-`{-~])/
     // A width rides in the alt text, as in `Sunset|300`.
     nonisolated(unsafe) private static let width = /\|\d{1,5}$/
 
     static func references(in markdown: String) -> Set<String> { Set(pictures(in: markdown).map(\.path)) }
 
+    // Found by name alone: a picture missed here is left behind when its memo moves or is exported, and one too many costs nothing.
     static func pictures(in markdown: String) -> [ImageReference] {
         var seen: Set<String> = []
-        return markdown.matches(of: inMarkdown).compactMap { match in
-            let path = String(match.2)
-            guard isOurs(path), seen.insert(path).inserted else { return nil }
-            return ImageReference(path: path, alt: String(match.1.replacing(escaped) { $0.1 }.replacing(width, with: "")))
+        return markdown.matches(of: name).compactMap { match in
+            let path = String(match.0), before = markdown[..<match.range.lowerBound]
+            guard isOurs(path), before.last.map({ "(<".contains($0) || $0.isWhitespace }) ?? true,
+                  seen.insert(path).inserted else { return nil }
+            return ImageReference(path: path, alt: description(endingAt: before))
         }
+    }
+
+    // `text` ends where the path begins: `![Sunset](` or `![Sunset](<`. A link has no description.
+    private static func description(endingAt text: Substring) -> String {
+        var text = text
+        while let last = text.last, last == "<" || last.isWhitespace { text.removeLast() }
+        guard text.hasSuffix("]("), let start = text.range(of: "![", options: .backwards) else { return "" }
+        let words = text[start.upperBound...].dropLast(2)
+        guard !words.contains("](") else { return "" }
+        return String(words.replacing(escaped) { $0.1 }.replacing(width, with: ""))
     }
 }
 
