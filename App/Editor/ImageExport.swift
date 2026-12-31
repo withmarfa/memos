@@ -1,4 +1,5 @@
 import AppKit
+import ImageIO
 import UniformTypeIdentifiers
 
 struct ImageExport {
@@ -20,6 +21,27 @@ struct ImageExport {
 
     func write(to destination: URL) throws {
         try data.write(to: destination, options: .atomic)
+    }
+}
+
+// Ten photographs at full size make a PDF of over 100 MB.
+enum PrintSize {
+    // About 300 to the inch across the text of a page.
+    static let longestSide = 2400
+
+    @concurrent static func fitting(_ data: Data) async -> Data {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetCount(source) == 1,
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int, let height = properties[kCGImagePropertyPixelHeight] as? Int,
+              max(width, height) > longestSide,
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                  kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+                  kCGImageSourceThumbnailMaxPixelSize: longestSide,
+              ] as CFDictionary) else { return data }
+        let bitmap = NSBitmapImageRep(cgImage: image)
+        let opaque = properties[kCGImagePropertyHasAlpha] as? Bool != true
+        return (opaque ? bitmap.representation(using: .jpeg, properties: [.compressionFactor: 0.85])
+            : bitmap.representation(using: .png, properties: [:])) ?? data
     }
 }
 

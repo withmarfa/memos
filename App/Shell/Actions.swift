@@ -53,18 +53,25 @@ extension AppModel {
             },
             PaletteItem(
                 id: "copy", title: "Copy as Markdown", symbol: "doc.on.clipboard",
-                shortcut: shortcuts.label(.copyMarkdown), section: "Export"
+                shortcut: shortcuts.label(.copyMarkdown), section: "Export", searchWords: ["export", "md"]
             ) {
                 Task { await self.copyAsMarkdown() }
             },
             PaletteItem(
-                id: "saveAs", title: "Save As…", symbol: "square.and.arrow.down",
-                shortcut: shortcuts.label(.saveAs), section: "Export", restoresEditor: false
+                id: "export", title: Shortcut.export.title, subtitle: ExportFormat.summary, symbol: "square.and.arrow.down",
+                shortcut: shortcuts.label(.export), section: "Export", restoresEditor: false,
+                searchWords: ["save as", "pdf", "markdown", "md", "plain text", "txt", "file", "download"]
             ) {
-                Task { await self.saveAs() }
+                Task { await self.export() }
             },
-            PaletteItem(id: "share", title: "Share…", symbol: "square.and.arrow.up", section: "Export", restoresEditor: false) {
+            PaletteItem(
+                id: "share", title: "Share…", symbol: "square.and.arrow.up", section: "Export", restoresEditor: false,
+                searchWords: ["export", "send", "mail", "message", "airdrop"]
+            ) {
                 Task { await self.share() }
+            },
+            PaletteItem(id: "print", title: "Print…", symbol: "printer", section: "Export", restoresEditor: false, searchWords: ["pdf", "paper"]) {
+                Task { await self.printMemo() }
             },
             PaletteItem(
                 id: "float", title: floating ? "Turn Off Always on Top" : "Turn On Always on Top",
@@ -87,7 +94,14 @@ extension AppModel {
     func filteredPaletteItems(_ query: String) -> [PaletteItem] {
         let needle = query.trimmingCharacters(in: .whitespaces)
         guard !needle.isEmpty else { return paletteItems }
-        return paletteItems.filter { $0.title.localizedCaseInsensitiveContains(needle) }
+        let (titled, others) = (paletteItems.filter { $0.title.hasWord(startingWith: needle) },
+                                paletteItems.filter { !$0.title.hasWord(startingWith: needle) })
+        return (titled + others.filter { $0.searchWords.contains { $0.hasWord(startingWith: needle) } }).map { item in
+            // The best match comes first, so the results no longer follow the sections.
+            var item = item
+            item.section = nil
+            return item
+        }
     }
 
     func browseItems(_ query: String) async -> [PaletteItem] {
@@ -99,10 +113,22 @@ extension AppModel {
                 subtitle: conflicts[memo.id]?.label ?? memo.updatedAt.formatted(.relative(presentation: .named)),
                 symbol: memo.favorite ? "star.fill" : "doc.text",
                 accented: memo.favorite,
+                quietSymbol: true,
                 restoresEditor: false
             ) {
                 Task { await self.open(memo.id) }
             }
         }
+    }
+}
+
+extension String {
+    func hasWord(startingWith text: String) -> Bool {
+        var rest = startIndex..<endIndex
+        while let found = range(of: text, options: [.caseInsensitive, .diacriticInsensitive], range: rest, locale: .current) {
+            if found.lowerBound == startIndex || !(self[index(before: found.lowerBound)].isLetter || self[index(before: found.lowerBound)].isNumber) { return true }
+            rest = index(after: found.lowerBound)..<endIndex
+        }
+        return false
     }
 }

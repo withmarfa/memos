@@ -24,7 +24,7 @@ Requires macOS 27 or later. The current beta is available to invited testers thr
 - Copy formatted notes into other apps, or use Copy as Markdown for their source.
 - Search your memos, keep favorites, and find them in Spotlight.
 - Keep notes inside Memos, as Markdown files in a folder you choose, or in your Marfa, where they're available offline too.
-- Save or share a note as a Markdown file, or use File > Print to print or save a PDF.
+- Export a memo as a PDF, Markdown or plain text, share it, or print it.
 - Adjust the window, appearance, and shortcuts in Settings.
 
 ## A few shortcuts

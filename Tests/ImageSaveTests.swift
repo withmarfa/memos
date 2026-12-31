@@ -118,3 +118,28 @@ import Testing
         #expect(!FileManager.default.fileExists(atPath: destination.path))
     }
 }
+
+@Suite struct PrintSizeTests {
+    private func picture(_ width: Int, _ height: Int, alpha: Bool, as type: NSBitmapImageRep.FileType) -> Data {
+        let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height, bitsPerSample: 8,
+                                      samplesPerPixel: alpha ? 4 : 3, hasAlpha: alpha, isPlanar: false,
+                                      colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        return bitmap.representation(using: type, properties: [:])!
+    }
+
+    @Test func aLargePictureIsFittedAndKeepsItsShapeAndTransparency() async throws {
+        for (alpha, type, expected) in [(false, NSBitmapImageRep.FileType.jpeg, ImageType.jpeg), (true, .png, .png)] {
+            let fitted = await PrintSize.fitting(picture(4000, 3000, alpha: alpha, as: type))
+            let image = try #require(NSBitmapImageRep(data: fitted))
+            #expect((image.pixelsWide, image.pixelsHigh) == (2400, 1800))
+            #expect(image.hasAlpha == alpha)
+            #expect(ImageType(sniffing: fitted) == expected)
+        }
+    }
+
+    @Test func aSmallOrUnreadablePictureIsLeftAlone() async {
+        let small = picture(2400, 100, alpha: false, as: .jpeg)
+        #expect(await PrintSize.fitting(small) == small)
+        #expect(await PrintSize.fitting(Data("no".utf8)) == Data("no".utf8))
+    }
+}

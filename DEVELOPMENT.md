@@ -81,6 +81,13 @@ Open `_tmp/StorageSettings.xcresult` in Xcode to see the screenshots, one per sc
 
 A test that needs another app in front, such as the global shortcut test, activates Finder with AppKit and sends the key to it without querying Finder first. Every XCTest event costs about 10 seconds while the Memos editor runs, because the web view never goes idle, so keep the number of typed and keyed steps in a test small. A test that types waits first for the editor to be ready: the app sets the editor view's accessibility identifier to `editor.ready.<generation>` once the memo is loaded and the page holds keyboard focus, and to `editor.loading` while it is not. Posting a `CGEvent` would avoid the wait, but the test runner has no Accessibility grant to post one.
 
+## Exported files
+
+- The sandbox grants the app only the path chosen in the save panel, and not its siblings. A memo with pictures is therefore exported to Markdown as a folder that holds the Markdown file and `images/`, and the panel offers `public.folder` as that format's type.
+- A new folder is filled in the app's temporary folder, then renamed into place. On another disk, where a rename can't work, it is filled where it goes, and a failure takes back only what the export added.
+- When the folder exists, the panel asks whether to replace it, and the app can't change that question. The export adds to the folder and replaces only the Markdown file of the same name.
+- Check changes to export in the running Debug app. The unit tests replace the save panel, so they don't show what the sandbox allows.
+
 ## Continuous integration
 
 `.github/workflows/ci.yml` runs on GitHub-hosted workers on pull requests, on every push to `main` and by hand with `workflow_dispatch`. A public pull request never runs on a personal runner, and the macOS lanes fail at once on any runner that is not GitHub-hosted. `.github/workflows/codeql.yml` scans the workflows and `editor/` on pull requests, on `main` and weekly, and starts no run for a change to only Markdown, `LICENSE` or `.codex/`; the Swift sources are not scanned. `.github/workflows/release.yml` builds the Release app for a `vX.Y.Z` tag and then publishes the GitHub Release, as [RELEASING.md](RELEASING.md) describes.

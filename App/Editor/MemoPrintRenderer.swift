@@ -1,4 +1,5 @@
 import AppKit
+import PDFKit
 import WebKit
 
 @MainActor
@@ -48,6 +49,16 @@ final class MemoPrintRenderer: NSObject, WKNavigationDelegate {
         operation.showsPrintPanel = true
         operation.showsProgressPanel = true
         return await run(operation, in: window)
+    }
+
+    func writePDF(to url: URL) async throws {
+        let info = NSPrintInfo.shared.copy() as! NSPrintInfo
+        info.jobDisposition = .save
+        info.dictionary()[NSPrintInfo.AttributeKey.jobSavingURL] = url
+        let operation = printOperation(with: info)
+        operation.showsPrintPanel = false
+        operation.showsProgressPanel = false
+        guard await run(operation), let pdf = PDFDocument(url: url), pdf.pageCount > 0 else { throw ExportError.pdfNotMade }
     }
 
     func run(_ operation: NSPrintOperation, in presentingWindow: NSWindow? = nil) async -> Bool {

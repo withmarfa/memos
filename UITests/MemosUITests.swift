@@ -461,7 +461,7 @@ final class MemosUITests: XCTestCase {
         attach(app, name: "Authored paragraph spacing")
         NSPasteboard.general.clearContents()
         app.typeKey("c", modifierFlags: [.command, .shift])
-        expectClipboard { $0.contains("<br />") && $0.contains("Last paragraph") }
+        expectClipboard { $0 == "Spacing example\n\n\nFirst section\n\n\n\nLast paragraph\n" }
         let sourceBefore = try XCTUnwrap(NSPasteboard.general.string(forType: .string))
         app.typeKey("n", modifierFlags: .command)
         waitForEditorInput(app, after: firstGeneration)

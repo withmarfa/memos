@@ -38,9 +38,59 @@ import Testing
         ![](images/\(hash).png)
         ![Sized|400](images/\(hash).jpg)
         ![Elsewhere](https://example.com/shot.png)
-        [Not an image](images/\(hash).gif)
+        ![Elsewhere](https://example.com/images/\(hash).webp)
+        [Only a link](images/\(hash).gif)
         """
-        #expect(ImageReference.references(in: markdown) == ["images/\(hash).png", "images/\(hash).jpg"])
+        #expect(ImageReference.references(in: markdown) == ["images/\(hash).png", "images/\(hash).jpg", "images/\(hash).gif"])
+    }
+
+    @Test(arguments: [
+        (#"![Photo \[1\].png](PATH)"#, "Photo [1].png"),
+        ("![Photo [1].png](PATH)", "Photo [1].png"),
+        (#"![Open \[ only](PATH)"#, "Open [ only"),
+        ("![Open [ only](PATH)", "Open [ only"),
+        (#"![Ends in \\](PATH)"#, #"Ends in \"#),
+        (#"![\\\]](PATH)"#, #"\]"#),
+        ("![Two\\\nlines](PATH)", "Two\\\nlines"),
+        ("![](PATH)", ""),
+        (#"![a\*b \_c\_ C:\d|300](PATH)"#, #"a*b _c_ C:\d"#),
+        (#"| ![Cell\|300](PATH) | b |"#, "Cell"),
+        (#"![Sea \[2\]](PATH "A \"title\" [x] (y)")"#, "Sea [2]"),
+        (#"![Sea \[2\]](<PATH>)"#, "Sea [2]"),
+        (#"![Sea \[2\]]( <PATH> 'Title' )"#, "Sea [2]"),
+        (#"[![Sea \[2\]](PATH)](https://example.com)"#, "Sea [2]"),
+        (#"![not a picture] then ![Sea \[2\]](PATH)"#, "Sea [2]"),
+    ])
+    func aPictureIsFoundWhateverItsDescriptionHolds(markdown: String, description: String) {
+        let path = "images/\(hash).png"
+        #expect(ImageReference.pictures(in: markdown.replacing("PATH", with: path)) == [ImageReference(path: path, alt: description)])
+    }
+
+    @Test func picturesOnOneLineAreEachFound() {
+        let paths = ["a", "b", "c"].map { "images/\(String(repeating: $0, count: 64)).png" }
+        let line = #"![One \[1\]](\#(paths[0])) ![](\#(paths[1])) and ![Three \\](\#(paths[2]))"#
+        #expect(ImageReference.pictures(in: line) == [
+            ImageReference(path: paths[0], alt: "One [1]"), ImageReference(path: paths[1]), ImageReference(path: paths[2], alt: #"Three \"#),
+        ])
+    }
+
+    @Test(arguments: [
+        "Type `![` to add a picture.", "![Open [ only](https://example.com/a.png)", "![", "[![", "![[a] ",
+        String(repeating: "![", count: 20_000), String(repeating: "![[a] ", count: 5_000),
+    ])
+    func noTextBeforeAPictureHidesIt(text: String) {
+        let paths = ["a", "b", "c"].map { "images/\(String(repeating: $0, count: 64)).png" }
+        let markdown = "\(text)\n\n![One](\(paths[0]))\n\n![](\(paths[1])) [link](https://example.com) ![Three](\(paths[2]))\n"
+        #expect(ImageReference.pictures(in: markdown) == [
+            ImageReference(path: paths[0], alt: "One"), ImageReference(path: paths[1]), ImageReference(path: paths[2], alt: "Three"),
+        ])
+    }
+
+    @Test func aLinkToAPictureHasNoDescription() {
+        let paths = ["a", "b"].map { "images/\(String(repeating: $0, count: 64)).png" }
+        #expect(ImageReference.pictures(in: "![One](\(paths[0])) and [a link](\(paths[1]))") == [
+            ImageReference(path: paths[0], alt: "One"), ImageReference(path: paths[1]),
+        ])
     }
 }
 

@@ -3,7 +3,6 @@ import Marfa
 import Observation
 import OSLog
 import SwiftUI
-import UniformTypeIdentifiers
 import WebKit
 
 private let log = Logger(subsystem: Bundle.main.bundleIdentifier!, category: "app")
@@ -190,6 +189,17 @@ final class AppModel {
     @ObservationIgnored private var windowBehavior: NSWindow.CollectionBehavior = []
     @ObservationIgnored private var unsaved: String?
     @ObservationIgnored private var sharePicker: NSSharingServicePicker?
+    private enum ExportStage: Equatable {
+        case ended, failed, choosing
+        case writing(title: String)
+        // Quit waited long enough, and the next one leaves it behind.
+        case overdue
+    }
+
+    @ObservationIgnored private var exportStage = ExportStage.ended
+    @ObservationIgnored private var exportedID: Memo.ID?
+    @ObservationIgnored var exportPatience = Duration.seconds(60)
+    @ObservationIgnored var chooseExport: @MainActor (ExportRequest) async -> ExportChoice? = { _ in nil }
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     @ObservationIgnored private var storeChangeTask: Task<Void, Never>?
 
@@ -198,6 +208,7 @@ final class AppModel {
     static let defaultWindowOpacity = 0.6
     static let defaultTextSize = TextSize.medium.points
 
+    private static let exportFormatKey = "exportFormat"
     private static let lastMemoKey = "lastMemoID"
     private static let floatingKey = "floating"
     private static let formatBarHiddenKey = "formatBarHidden"
@@ -299,6 +310,7 @@ final class AppModel {
             guard let self else { return }
             self.editor.keymap = shortcuts.editorKeymap
         }
+        chooseExport = { [weak self] in await self?.chooseInPanel($0) }
         editor.onChanged = { [weak self] markdown in self?.changed(markdown) }
         editor.onOpenLink = { NSWorkspace.shared.open($0) }
         editor.onCopy = copyText
@@ -359,6 +371,7 @@ final class AppModel {
         if let last = defaults.string(forKey: Self.lastMemoKey).flatMap(UUID.init(uuidString:)), let new = moved[last] {
             defaults.set(new.uuidString, forKey: Self.lastMemoKey)
         }
+        if let exported = exportedID, let new = moved[exported] { exportedID = new }
         guard let open = current, let new = moved[open.id] else { return }
         let memo = Memo(id: new, markdown: open.markdown, favorite: open.favorite, createdAt: open.createdAt, updatedAt: open.updatedAt)
         do {
@@ -645,7 +658,7 @@ final class AppModel {
         case .back: Task { await goBack() }
         case .forward: Task { await goForward() }
         case .copyMarkdown: Task { await copyAsMarkdown() }
-        case .saveAs: Task { await saveAs() }
+        case .export: Task { await export() }
         case .find: toggle(.find)
         case .palette: toggle(.palette)
         case .sidePane: toggleSidePane()
@@ -669,11 +682,9 @@ final class AppModel {
 
     func table(_ command: String) { editor.table(command) }
 
-    func printMemo() {
-        Task {
-            do { try await editor.printDocument() }
-            catch { editor.onWarning(error.localizedDescription) }
-        }
+    func printMemo() async {
+        do { try await editor.printDocument() } catch { editor.onWarning(error.localizedDescription) }
+        editor.focus()
     }
 
     func replaceFound(all: Bool) {
@@ -690,57 +701,101 @@ final class AppModel {
     }
 
     func copyAsMarkdown() async {
-        guard let current else { return }
-        let id = current.id
+        guard current != nil else { return }
+        do { copyText(try await memoForOtherApps().memo.markdown) } catch { report(error) }
+    }
+
+    // Read from the page and not the last save, so a memo the store refuses can still leave.
+    private func memoForOtherApps() async throws -> (id: Memo.ID, memo: PortableMemo) {
+        guard let id = current?.id else { throw MemoEditorError.notReady }
+        let memo = try await editor.portable()
+        guard current?.id == id else { throw MemoEditorError.documentChanged }
+        return (id, memo)
+    }
+
+    func export() async {
+        guard exportStage == .ended || exportStage == .failed, !convertingStorage, current != nil else { return }
+        exportStage = .choosing
+        var stage = ExportStage.ended
+        defer {
+            exportStage = stage
+            editor.focus()
+        }
+        showWindowIfHidden()
         do {
-            let text = try await editor.snapshot()
-            guard self.current?.id == id else { throw MemoEditorError.documentChanged }
-            copyText(text)
+            let (id, memo) = try await memoForOtherApps()
+            exportedID = id
+            let title = Memo.title(for: memo.markdown)
+            let format = defaults.string(forKey: Self.exportFormatKey).flatMap(ExportFormat.init(rawValue:)) ?? .pdf
+            let request = ExportRequest(title: title, hasPictures: !ImageReference.references(in: memo.markdown).isEmpty, format: format)
+            // Sheets and pickers are ordinary windows: only an active app gets their keyboard.
+            NSApp.activate()
+            guard let choice = await chooseExport(request) else { return }
+            defaults.set(choice.format.rawValue, forKey: Self.exportFormatKey)
+            exportStage = .writing(title: title)
+            do {
+                try await write(memo, to: choice)
+            } catch {
+                stage = .failed
+                throw ExportFailure(title: title, cause: error, destination: choice.url)
+            }
         } catch { report(error) }
     }
 
-    func saveAs() async {
-        showWindowIfHidden()
-        guard await flush() else { return }
-        guard let current, let window else { return }
-        // Sheets and pickers are ordinary windows: only an active app gets their keyboard.
-        NSApp.activate()
-        let panel = NSSavePanel()
-        panel.allowedContentTypes = [UTType(filenameExtension: "md") ?? .plainText]
-        panel.nameFieldStringValue = Memo.fileName(for: current.title)
-        panel.canCreateDirectories = true
-        guard await panel.beginSheetModal(for: window) == .OK, let url = panel.url else { return }
-        do {
-            try current.markdown.write(to: url, atomically: true, encoding: .utf8)
-            try await copyImages(of: current.markdown, besideFileAt: url)
-        } catch {
-            report(error)
+    private func chooseInPanel(_ request: ExportRequest) async -> ExportChoice? {
+        guard let window else { return nil }
+        return await ExportPanel(request).choose(in: window)
+    }
+
+    private func write(_ memo: PortableMemo, to choice: ExportChoice) async throws {
+        switch choice.format {
+        case .pdf:
+            // Made from the page now, and not from what was read before the panel opened.
+            guard current?.id == exportedID else { throw ExportError.anotherMemoOpened }
+            let made = FileManager.default.temporaryDirectory.appending(path: "Export-\(UUID().uuidString).pdf")
+            defer { try? FileManager.default.removeItem(at: made) }
+            let output = try await editor.writePDF(to: made)
+            try Data(contentsOf: made).write(to: choice.url, options: .atomic)
+            if !output.warnings.isEmpty { report(EditorWarning(message: output.warnings.joined(separator: "\n"))) }
+            reportLeftOut(output.missingImages)
+        case .markdown:
+            reportLeftOut(try await writeMarkdown(memo.markdown, to: choice.url))
+        case .plainText:
+            var text = memo.text
+            while text.last?.isNewline == true { text.removeLast() }
+            try Data((text + "\n").utf8).write(to: choice.url, options: .atomic)
         }
     }
 
-    private func copyImages(of markdown: String, besideFileAt url: URL) async throws {
-        let used = ImageReference.references(in: markdown)
-        guard !used.isEmpty else { return }
-        let folder = url.deletingLastPathComponent().appending(path: ImageReference.folder)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        for path in used {
-            guard let source = await images.url(for: path) else { continue }
-            let destination = folder.appending(path: source.lastPathComponent)
-            guard !FileManager.default.fileExists(atPath: destination.path) else { continue }
-            try FileManager.default.copyItem(at: source, to: destination)
+    private func writeMarkdown(_ markdown: String, to url: URL) async throws -> [String] {
+        let used = ImageReference.pictures(in: markdown)
+        guard !used.isEmpty else {
+            try Data(markdown.utf8).write(to: url, options: .atomic)
+            return []
         }
+        var pictures: [ExportPicture] = []
+        var leftOut: [String] = []
+        for reference in used {
+            if let image = try? await ImageExport.load(reference.path, from: images) {
+                pictures.append(ExportPicture(name: String(reference.path.dropFirst(ImageReference.folder.count + 1)), data: image.data))
+            } else {
+                leftOut.append(reference.alt)
+            }
+        }
+        let folder = MemoFolder(markdown: markdown, pictures: pictures)
+        try await Task.detached { try folder.write(to: url) }.value
+        return leftOut
+    }
+
+    private func reportLeftOut(_ descriptions: [String]) {
+        if !descriptions.isEmpty { report(LeftOutPictures(descriptions: descriptions)) }
     }
 
     func share() async {
+        guard !convertingStorage, current != nil else { return }
         showWindowIfHidden()
-        guard await flush() else { return }
-        guard let current, let contentView = window?.contentView else { return }
         do {
-            // Its own folder, so the file carries the title as its name.
-            let folder = Self.shareFolder.appending(path: UUID().uuidString)
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            let url = folder.appending(path: Memo.fileName(for: current.title))
-            try current.markdown.write(to: url, atomically: true, encoding: .utf8)
+            guard let url = try await fileToShare(), let contentView = window?.contentView else { return }
             let picker = NSSharingServicePicker(items: [url])
             sharePicker = picker
             NSApp.activate()
@@ -753,6 +808,40 @@ final class AppModel {
         } catch {
             report(error)
         }
+    }
+
+    func fileToShare() async throws -> URL? {
+        let markdown = try await memoForOtherApps().memo.markdown
+        let title = Memo.title(for: markdown)
+        do {
+            // Its own folder, so the file carries the title as its name.
+            let folder = Self.shareFolder.appending(path: UUID().uuidString)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            guard !ImageReference.references(in: markdown).isEmpty else {
+                let url = folder.appending(path: Memo.fileName(for: title))
+                try Data(markdown.utf8).write(to: url, options: .atomic)
+                return url
+            }
+            let memo = folder.appending(path: Memo.fileStem(for: title))
+            let leftOut = try await writeMarkdown(markdown, to: memo)
+            let zip = folder.appending(path: Memo.fileStem(for: title) + ".zip")
+            try await Task.detached { try Self.compress(memo, to: zip) }.value
+            reportLeftOut(leftOut)
+            return zip
+        } catch {
+            throw ExportFailure(title: title, cause: error)
+        }
+    }
+
+    // The coordinator deletes its archive when the accessor returns.
+    private nonisolated static func compress(_ folder: URL, to zip: URL) throws {
+        var coordination: NSError?
+        var copied: Result<Void, any Error> = .success(())
+        NSFileCoordinator().coordinate(readingItemAt: folder, options: .forUploading, error: &coordination) { archive in
+            copied = Result { try FileManager.default.copyItem(at: archive, to: zip) }
+        }
+        if let coordination { throw coordination }
+        try copied.get()
     }
 
     private static func copy(_ text: String) {
@@ -937,6 +1026,30 @@ final class AppModel {
             report(error)
             return false
         }
+    }
+
+    func readyToQuit() async -> Bool {
+        var kept: String?
+        repeat {
+            guard await flushForLeaving(.quit) else { return false }
+            kept = current?.markdown
+            guard await exportEnded() else { return false }
+        } while current?.markdown != kept
+        return true
+    }
+
+    private func exportEnded() async -> Bool {
+        guard case .writing(let title) = exportStage else { return true }
+        let deadline = ContinuousClock.now + exportPatience
+        while case .writing = exportStage {
+            guard ContinuousClock.now < deadline else {
+                exportStage = .overdue
+                report(ExportUnfinished(title: title))
+                return false
+            }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        return exportStage != .failed
     }
 
     var hasUnsavedText: Bool { unsaved != nil }
@@ -1152,6 +1265,7 @@ final class AppModel {
         let live = try await editor.rebind(to: String(describing: memo.id))
         guard current?.id == originalID else { return }
         let latest = unsaved != reported ? unsaved ?? live : live
+        if exportedID == originalID { exportedID = memo.id }
         current = memo
         savedMarkdown = memo.markdown
         unsaved = nil

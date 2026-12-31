@@ -94,7 +94,7 @@ final class OutcomeBox: Sendable {
         let first = try await store.save(Self.png(1))
         let second = try await store.save(Self.png(2))
         _ = try await store.update(old.id, markdown: "Older memo\n\n![](\(first.path))\n", expecting: old.markdown)
-        let shared = try await store.create(markdown: "# Both images\n\n![](\(first.path))\n![](\(second.path))\n")
+        let shared = try await store.create(markdown: "# Both images\n\n![](\(first.path))\n![Photo \\[1\\].png](\(second.path))\n")
         let plain = try await store.create(markdown: "Plain | table\n--- | ---\na | b\n")
         let before = try await store.list(matching: nil)
         #expect(!old.id.isVersion7 && shared.id.isVersion7)

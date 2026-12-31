@@ -5,7 +5,7 @@ import SwiftUI
 private let log = Logger(subsystem: Bundle.main.bundleIdentifier!, category: "shortcuts")
 
 enum Shortcut: String, CaseIterable, Identifiable {
-    case newMemo, duplicate, delete, favorite, browse, back, forward, copyMarkdown, saveAs, find, palette, sidePane
+    case newMemo, duplicate, delete, favorite, browse, back, forward, copyMarkdown, export, find, palette, sidePane
     case heading1, heading2, heading3, paragraph, bold, italic, strikethrough, code, codeBlock, quote
     case bulletList, orderedList, taskList, moveBlockUp, moveBlockDown
 
@@ -13,7 +13,7 @@ enum Shortcut: String, CaseIterable, Identifiable {
 
     var isEditor: Bool {
         switch self {
-        case .newMemo, .duplicate, .delete, .favorite, .browse, .back, .forward, .copyMarkdown, .saveAs, .find, .palette, .sidePane:
+        case .newMemo, .duplicate, .delete, .favorite, .browse, .back, .forward, .copyMarkdown, .export, .find, .palette, .sidePane:
             false
         case .heading1, .heading2, .heading3, .paragraph, .bold, .italic, .strikethrough, .code, .codeBlock, .quote,
              .bulletList, .orderedList, .taskList, .moveBlockUp, .moveBlockDown:
@@ -34,7 +34,7 @@ enum Shortcut: String, CaseIterable, Identifiable {
         case .back: "Go Back"
         case .forward: "Go Forward"
         case .copyMarkdown: "Copy as Markdown"
-        case .saveAs: "Save As…"
+        case .export: "Export…"
         case .find: "Find in Memo"
         case .palette: "Command Palette"
         case .sidePane: "Show or Hide Side Pane"
@@ -74,7 +74,7 @@ enum Shortcut: String, CaseIterable, Identifiable {
         case .back: [KeyCombo("[", [.command])]
         case .forward: [KeyCombo("]", [.command])]
         case .copyMarkdown: [KeyCombo("c", [.shift, .command])]
-        case .saveAs: [KeyCombo("s", [.shift, .command])]
+        case .export: [KeyCombo("s", [.shift, .command])]
         case .find: [KeyCombo("f", [.command])]
         case .palette: [KeyCombo("k", [.command])]
         case .sidePane: [KeyCombo("ArrowLeft", [.option, .command]), KeyCombo(".", [.command])]

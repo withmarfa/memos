@@ -1,5 +1,5 @@
 import { userMessage } from './diagnostics'
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   InkKitEditor,
   InkKitError,
@@ -46,7 +46,8 @@ interface Bridge {
   clipboard(): Promise<Message>
   imageResponse(requestId: string, value: Record<string, string>): void
   clipboardResponse(requestId: string, value: Record<string, string>): void
-  printable(generation: number): Promise<Message>
+  printable(generation: number, forPDF?: boolean): Promise<Message>
+  portable(generation: number): Message
   setKeymap(keymap: Record<string, string[]>): void
   setSlashMenuEnabled(enabled: boolean): void
   setPreferences(preferences: {
@@ -63,6 +64,7 @@ interface Bridge {
 }
 
 const posted: Message[] = []
+let onPost: ((message: Message) => void) | undefined
 const mount = vi.spyOn(InkKitEditor, 'mount')
 let inkkit: InkKitEditor
 let events: EditorEvents
@@ -75,7 +77,14 @@ beforeAll(async () => {
   document.body.innerHTML = '<div id="editor"></div>'
   Object.assign(window, {
     webkit: {
-      messageHandlers: { host: { postMessage: (message: Message) => posted.push(message) } },
+      messageHandlers: {
+        host: {
+          postMessage(message: Message) {
+            posted.push(message)
+            onPost?.(message)
+          },
+        },
+      },
     },
   })
   await import('./main')
@@ -523,7 +532,169 @@ describe('a memo that is reloaded, recovered or refreshed', () => {
     const copy = await bridge().clipboard()
     expect(copy).toMatchObject({ generation, documentId: `memo-${generation}` })
     expect(copy.text).toContain('Plain paragraph')
-    expect(await bridge().printable(generation)).toMatchObject({ generation })
+    expect((await bridge().printable(generation)).html).toContain('Plain paragraph')
+  })
+
+  it('gives the memo to other apps at once, without <br /> or its pictures', () => {
+    const picture = `images/${'a'.repeat(64)}.png`
+    const text = `# Title\n\n<br />\n\n- [x] Done\n\n![Sea](${picture})\n`
+    open(text)
+    expect(bridge().portable(generation)).toMatchObject({
+      markdown: text.replace('<br />\n', ''),
+      text: expect.stringContaining('[x] Done'),
+    })
+    expect(of('imageRequest')).toEqual([])
+    expect(saved()).toBe(text)
+  })
+
+  it('refuses another memo to other apps instead of failing the page', () => {
+    open()
+    expect(bridge().portable(generation + 1)).toMatchObject({ snapshotError: 'stale-document' })
+  })
+})
+
+describe('a PDF', () => {
+  const [sea, sky] = ['a', 'b'].map((digit) => `images/${digit.repeat(64)}.png`) as [string, string]
+  const pictures = `Before\n\n![Sea](${sea})\n\n![Sky](${sky})\n\nAfter\n`
+  const png = [137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1]
+  const bytes = (...tail: number[]) => btoa(String.fromCharCode(...png, ...tail))
+  const [original, reduced] = [bytes(1), bytes(2)]
+  let answer: (request: Message) => Record<string, string>
+
+  // jsdom decodes no picture, so this stands in for the web view's decoder.
+  class Decoder {
+    naturalWidth = 1
+    naturalHeight = 1
+    onload?: () => void
+    set src(value: string) {
+      if (value) setTimeout(() => this.onload?.())
+    }
+  }
+
+  beforeEach(() => {
+    vi.stubGlobal('Image', Decoder)
+    URL.createObjectURL = () => 'blob:picture'
+    URL.revokeObjectURL = () => {}
+    answer = (request) => ({
+      bytesBase64: request.forPDF ? reduced : original,
+      mimeType: 'image/png',
+    })
+    onPost = (message) => {
+      const id = message.requestId as string
+      if (message.type === 'imageRequest')
+        setTimeout(() => bridge().imageResponse(id, answer(message)), 5)
+      if (message.type === 'writeClipboard') setTimeout(() => bridge().clipboardResponse(id, {}), 5)
+    }
+  })
+  afterEach(() => {
+    onPost = undefined
+    vi.unstubAllGlobals()
+  })
+
+  const pdf = () => bridge().printable(generation, true)
+  const count = (text: unknown, part: string) => String(text).split(part).length - 1
+
+  function press(type: 'copy' | 'cut'): void {
+    const { snapshotId, text } = inkkit.textSnapshot(generation)
+    inkkit.selectTextRange({ snapshotId, from: 0, to: text.length })
+    document
+      .querySelector('.ProseMirror')!
+      .dispatchEvent(new Event(type, { bubbles: true, cancelable: true }))
+  }
+
+  for (const readable of [true, false]) {
+    const state = readable ? 'can' : 'cannot'
+    // The PDF asked for first is still being made, and one more is asked for straight after.
+    const beside = (operation: () => unknown) => {
+      open(pictures)
+      if (!readable) answer = () => ({ error: 'gone' })
+      const first = pdf()
+      const result = operation()
+      return { result, pdfs: Promise.all([first, pdf()]) }
+    }
+
+    for (const type of ['copy', 'cut'] as const)
+      it(`leaves a ${type} beside it whole when its pictures ${state} be read`, async () => {
+        const { pdfs } = beside(() => press(type))
+        if (readable) {
+          await vi.waitFor(() => expect(of('writeClipboard')).toHaveLength(1))
+          const [written] = of('writeClipboard') as [Message]
+          expect(written.images).toMatchObject([
+            { bytesBase64: original },
+            { bytesBase64: original },
+          ])
+          if (type === 'cut') await vi.waitFor(() => expect(saved()).not.toContain('!['))
+          else expect(saved()).toBe(pictures)
+        } else {
+          await vi.waitFor(() => expect(of('editorWarning')).toHaveLength(1))
+          expect(of('writeClipboard')).toHaveLength(type === 'cut' ? 0 : 1)
+          if (type === 'copy') expect(of('writeClipboard')[0]).toMatchObject({ images: [] })
+          expect(saved()).toBe(pictures)
+        }
+        expect(of('imageRequest').filter((request) => !request.forPDF)).toHaveLength(2)
+        await pdfs
+      })
+
+    it(`leaves a print beside it whole when its pictures ${state} be read`, async () => {
+      const { result, pdfs } = beside(() => bridge().printable(generation))
+      const printed = (await result) as Message
+      if (readable) expect(count(printed.html, original)).toBe(2)
+      else expect(printed).toMatchObject({ snapshotError: 'image-unavailable' })
+      for (const output of await pdfs) {
+        if (readable) expect(count(output.html, reduced)).toBe(2)
+        else
+          expect(output.warnings).toMatchObject([
+            { code: 'image-unavailable', description: 'Sea' },
+            { code: 'image-unavailable', description: 'Sky' },
+          ])
+      }
+    })
+  }
+
+  const changes: Record<string, () => void> = {
+    typing: () => {
+      caret('After')
+      inkkit.insertText('Later', generation)
+    },
+    undo: () => bridge().undo(generation),
+    'a newer text from the store': () => {
+      const text = saved()
+      const from = generation++
+      bridge().refresh(from, generation, `memo-${from}`, `memo-${from}`, text, 'Newer\n')
+    },
+    'a new ID': () => {
+      const from = generation++
+      bridge().rebind(from, generation, `memo-${from}`, 'moved')
+    },
+    'another memo': () => bridge().load('Another\n', ++generation, 'other'),
+  }
+  for (const [name, change] of Object.entries(changes))
+    it(`holds the memo as it stood, whole, after ${name}`, async () => {
+      open(pictures)
+      caret('Before')
+      inkkit.insertText('Typed', generation)
+      const asked = generation
+      const before = inkkit.snapshot()
+      let changed = false
+      answer = () => {
+        if (!changed) change()
+        changed = true
+        return { bytesBase64: reduced, mimeType: 'image/png' }
+      }
+      const output = await bridge().printable(asked, true)
+      expect(output).toMatchObject({ warnings: [] })
+      expect(output.html).toContain('BeforeTyped')
+      expect(output.html).not.toMatch(/Later|Newer|Another/)
+      expect(count(output.html, reduced)).toBe(2)
+      const after = inkkit.snapshot()
+      expect([after.text, after.documentId]).not.toEqual([before.text, before.documentId])
+    })
+
+  it('is never made of another memo', async () => {
+    open(pictures)
+    const asked = generation
+    open('Another\n')
+    expect(await bridge().printable(asked, true)).toMatchObject({ snapshotError: 'stale-document' })
   })
 })
 

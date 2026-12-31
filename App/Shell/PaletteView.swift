@@ -7,9 +7,11 @@ struct PaletteItem: Identifiable {
     var symbol: String? = nil
     var shortcut: String? = nil
     var accented = false
+    var quietSymbol = false
     var section: String? = nil
     var enabled = true
     var restoresEditor = true
+    var searchWords: [String] = []
     let action: () -> Void
 }
 
@@ -92,7 +94,7 @@ struct PaletteView: View {
             if let symbol = item.symbol {
                 Image(systemName: symbol)
                     .frame(width: 18)
-                    .foregroundStyle(item.accented ? AnyShapeStyle(.tint) : AnyShapeStyle(item.subtitle == nil ? .primary : .secondary))
+                    .foregroundStyle(item.accented ? AnyShapeStyle(.tint) : AnyShapeStyle(item.quietSymbol ? .secondary : .primary))
             }
             VStack(alignment: .leading, spacing: 1) {
                 Text(item.title).lineLimit(1)

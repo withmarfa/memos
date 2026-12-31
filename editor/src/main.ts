@@ -85,6 +85,15 @@ function encode(bytes: Uint8Array): string {
 function decode(value: string): Uint8Array {
   return Uint8Array.from(atob(value), (character) => character.charCodeAt(0))
 }
+async function exportImage(
+  reference: string,
+  context: DocumentContext,
+  forPDF: boolean,
+): Promise<PortableImage> {
+  const reply = await imageRequest('export', context, { reference, forPDF })
+  if (!reply.bytesBase64 || !reply.mimeType) throw new Error('Image bytes unavailable')
+  return { bytes: decode(reply.bytesBase64), mimeType: reply.mimeType }
+}
 const images: ImageAdapter = {
   presentation(reference) {
     return /^images\/[0-9a-f]{64}\.(?:png|jpg|gif|webp)$/.test(reference)
@@ -100,11 +109,7 @@ const images: ImageAdapter = {
     if (!reply.reference) throw new Error('Image import returned no reference')
     return { reference: reply.reference }
   },
-  async exportImage(reference: string, context: DocumentContext): Promise<PortableImage> {
-    const reply = await imageRequest('export', context, { reference })
-    if (!reply.bytesBase64 || !reply.mimeType) throw new Error('Image bytes unavailable')
-    return { bytes: decode(reply.bytesBase64), mimeType: reply.mimeType }
-  },
+  exportImage: (reference, context) => exportImage(reference, context, false),
   contextMenu(reference, point) {
     post({ type: 'imageMenu', reference, x: point.clientX, y: point.clientY })
   },
@@ -288,6 +293,14 @@ function command<T>(operation: () => T): T | { commandError: string; message: st
     throw error
   }
 }
+// An expected rejection must not reach WKWebView's global script-error listener.
+function snapshotRejection(error: unknown) {
+  if (!(error instanceof InkKitError)) throw error
+  return {
+    snapshotError: error.code,
+    ...errorFields(error, generation, editor, diagnosticsEnabled),
+  }
+}
 const facade = {
   setDiagnosticsEnabled(enabled: boolean) {
     diagnosticsEnabled = enabled
@@ -372,17 +385,18 @@ const facade = {
     try {
       return editor.snapshot(expectedGeneration)
     } catch (error) {
-      // An expected rejection must not reach WKWebView's global script-error listener.
-      if (error instanceof InkKitError)
-        return {
-          snapshotError: error.code,
-          ...errorFields(error, generation, editor, diagnosticsEnabled),
-        }
-      throw error
+      return snapshotRejection(error)
     }
   },
   viewport: () => editor.viewport(),
   clipboard: () => editor.clipboardSnapshot('document', generation),
+  portable(expected: number) {
+    try {
+      return editor.portableSnapshot(expected)
+    } catch (error) {
+      return snapshotRejection(error)
+    }
+  },
   format: (name: FormatCommand, destination: string | null, expected: number) =>
     command(() => {
       if (name !== 'link' || !destination)
@@ -423,23 +437,21 @@ const facade = {
     }),
   undo: (expected: number) => command(() => editor.undo(expected)),
   redo: (expected: number) => command(() => editor.redo(expected)),
-  async printable(expected: number) {
+  async printable(expected: number, forPDF = false) {
     try {
-      const output = await editor.printableSnapshot(expected)
-      return {
-        documentId: output.documentId,
-        generation: output.generation,
-        revision: output.revision,
-        html: output.html,
-        warnings: output.warnings,
-      }
+      const { html, revision, warnings } = await editor.printableSnapshot(
+        expected,
+        forPDF
+          ? {
+              exportImage: (reference, context) => exportImage(reference, context, true),
+              missingImages: 'describe',
+              onEdit: 'continue',
+            }
+          : undefined,
+      )
+      return { html, revision, warnings }
     } catch (error) {
-      if (error instanceof InkKitError)
-        return {
-          snapshotError: error.code,
-          ...errorFields(error, generation, editor, diagnosticsEnabled),
-        }
-      throw error
+      return snapshotRejection(error)
     }
   },
   insertPaths: (paths: string[], x: number, y: number, expected: number) =>

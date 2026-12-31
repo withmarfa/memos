@@ -300,24 +300,52 @@ final class EditorController: NSObject, Editing {
         printRenderer = renderer
         defer { printRenderer = nil }
         let expectedGeneration = generation
-        let expectedDocumentID = documentID
-        _ = try await snapshot()
-        let result = try await webView.callAsyncJavaScript("return await window.editor.printable(expected)", arguments: ["expected": expectedGeneration], in: nil, contentWorld: .page)
-        guard expectedGeneration == generation, expectedDocumentID == documentID else { throw MemoEditorError.documentChanged }
-        guard let output = result as? [String: Any] else { throw MemoEditorError.invalidResponse }
-        if let message = output["message"] as? String { throw MemoEditorError.script(message) }
-        guard output["generation"] as? Int == expectedGeneration, output["documentId"] as? String == expectedDocumentID,
-              let revision = output["revision"] as? Int, let html = output["html"] as? String else { throw MemoEditorError.invalidResponse }
-        try await renderer.load(html)
+        let (output, revision) = try await loadPrintable(into: renderer, forPDF: false)
         let current = try await webView.evaluateJavaScript("window.editor.snapshot(\(expectedGeneration))") as? [String: Any]
-        guard current?["revision"] as? Int == revision,
-              current?["documentId"] as? String == expectedDocumentID else { throw MemoEditorError.documentChanged }
-        guard expectedGeneration == generation, expectedDocumentID == documentID,
-              let window = webView.window else { throw MemoEditorError.documentChanged }
-        if let warnings = output["warnings"] as? [[String: Any]], !warnings.isEmpty {
-            onWarning(warnings.compactMap { $0["message"] as? String }.joined(separator: "\n"))
-        }
+        guard expectedGeneration == generation, current?["revision"] as? Int == revision,
+              current?["documentId"] as? String == documentID else { throw MemoEditorError.documentChanged }
+        guard let window = webView.window else { throw MemoEditorError.unavailable }
+        if !output.warnings.isEmpty { onWarning(output.warnings.joined(separator: "\n")) }
         _ = await renderer.printDocument(in: window)
+    }
+
+    func writePDF(to url: URL) async throws -> PDFExport {
+        let renderer = MemoPrintRenderer()
+        // The renderer holds a frozen copy, so typing while a long memo is laid out changes nothing here.
+        let output = try await loadPrintable(into: renderer, forPDF: true).output
+        try await renderer.writePDF(to: url)
+        return output
+    }
+
+    func portable() async throws -> PortableMemo {
+        let output = try await export("return window.editor.portable(expected)")
+        guard let markdown = output["markdown"] as? String, let text = output["text"] as? String else { throw MemoEditorError.invalidResponse }
+        return PortableMemo(markdown: markdown, text: text)
+    }
+
+    private func loadPrintable(into renderer: MemoPrintRenderer, forPDF: Bool) async throws -> (output: PDFExport, revision: Int) {
+        let output = try await export("return await window.editor.printable(expected, forPDF)", arguments: ["forPDF": forPDF])
+        guard let revision = output["revision"] as? Int, let html = output["html"] as? String else { throw MemoEditorError.invalidResponse }
+        try await renderer.load(html)
+        let warnings = output["warnings"] as? [[String: Any]] ?? []
+        let missing = warnings.filter { $0["code"] as? String == "image-unavailable" }
+        let others = warnings.filter { $0["code"] as? String != "image-unavailable" }
+        return (PDFExport(missingImages: missing.map { $0["description"] as? String ?? "" },
+                          warnings: others.compactMap { $0["message"] as? String }), revision)
+    }
+
+    private func export(_ script: String, arguments: [String: Any] = [:]) async throws -> [String: Any] {
+        let expectedGeneration = generation
+        _ = try await snapshot()
+        let result = try await webView.callAsyncJavaScript(
+            script, arguments: arguments.merging(["expected": expectedGeneration]) { $1 }, in: nil, contentWorld: .page
+        )
+        guard let output = result as? [String: Any] else { throw MemoEditorError.invalidResponse }
+        if let message = output["message"] as? String {
+            guard let code = output["snapshotError"] as? String, retryableSnapshotCodes.contains(code) else { throw MemoEditorError.script(message) }
+            throw MemoEditorError.snapshotRejected(code: code, message: message)
+        }
+        return output
     }
 
     func insertPaths(_ paths: [String], at point: CGPoint) {
@@ -572,10 +600,16 @@ final class EditorController: NSObject, Editing {
         guard let requestID = body["requestId"] as? String,
               let expectedGeneration = body["generation"] as? Int,
               let capturedDocumentID = body["documentId"] as? String else { return }
-        var response: [String: String] = [:]
-        do {
+        let forPDF = body["forPDF"] as? Bool == true
+        func assertCurrent() throws {
+            // A PDF is finished after its memo has left the screen, and a reference names the picture's bytes.
+            if forPDF { return }
             if let failure { throw failure }
             guard generation == expectedGeneration, documentID == capturedDocumentID else { throw MemoEditorError.documentChanged }
+        }
+        var response: [String: String] = [:]
+        do {
+            try assertCurrent()
             if body["action"] as? String == "import" {
                 guard let encoded = body["bytesBase64"] as? String, let captured = Data(base64Encoded: encoded) else {
                     throw MemoEditorError.invalidResponse
@@ -586,12 +620,12 @@ final class EditorController: NSObject, Editing {
             } else if body["action"] as? String == "export" {
                 guard let reference = body["reference"] as? String else { throw MemoEditorError.invalidResponse }
                 guard let url = await images.url(for: reference) else { throw MemoEditorError.unavailable }
-                let data = try Data(contentsOf: url)
+                var data = try Data(contentsOf: url)
+                if forPDF { data = await PrintSize.fitting(data) }
                 guard let type = ImageType(sniffing: data) else { throw MemoEditorError.invalidResponse }
                 response = ["bytesBase64": data.base64EncodedString(), "mimeType": type.mimeType]
             } else { throw MemoEditorError.invalidResponse }
-            if let failure { throw failure }
-            guard generation == expectedGeneration, documentID == capturedDocumentID else { throw MemoEditorError.documentChanged }
+            try assertCurrent()
         } catch { response = ["error": error.localizedDescription] }
         call("imageResponse", json(requestID), json(response))
     }

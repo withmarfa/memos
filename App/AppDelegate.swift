@@ -132,7 +132,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         Task {
-            sender.reply(toApplicationShouldTerminate: await model.flushForLeaving(.quit))
+            sender.reply(toApplicationShouldTerminate: await model.readyToQuit())
         }
         return .terminateLater
     }

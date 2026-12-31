@@ -500,6 +500,230 @@ struct InkKitBridgeTests {
         #expect(try await editor.snapshot() == source)
     }
 
+    @Test func anExportedPDFKeepsLinksAndPagesAndNamesAMissingPicture() async throws {
+        let folder = try temporaryFolder()
+        defer { discard(folder) }
+        let images = FolderImageStore(besideStoreAt: folder.appending(path: "store.json"))
+        let kept = try await images.save(makePNG())
+        let damaged = try await images.save(makePNG().prefix(60))
+        let editor = EditorController(images: images)
+        editor.documentID = "pdf"
+        let gone = "images/\(String(repeating: "a", count: 64)).png"
+        let source = "# Trip\n\nA [link](https://example.com/a_b?x=1&y=2).\n\n![Kept](\(kept.path))\n\n![Sunset|300](\(gone))\n\n![](\(gone))\n\n![Damaged](\(damaged.path))\n\n"
+            + (1...80).map { "Paragraph \($0)." }.joined(separator: "\n\n") + "\n"
+        editor.load(source)
+        let file = folder.appending(path: "Trip.pdf")
+        let output = try await editor.writePDF(to: file)
+        #expect(output.missingImages == ["Sunset", "", "Damaged"])
+        #expect(output.warnings.isEmpty)
+        Attachment.record(try Data(contentsOf: file), named: "exported.pdf")
+        let pdf = try #require(PDFDocument(url: file))
+        let pages = (0..<pdf.pageCount).compactMap(pdf.page)
+        #expect(pages.count > 1)
+        #expect(pages.allSatisfy { !($0.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
+        #expect(pages.allSatisfy { $0.bounds(for: .mediaBox).size == NSPrintInfo.shared.paperSize })
+        #expect(pages.flatMap(\.annotations).compactMap(\.url).contains(URL(string: "https://example.com/a_b?x=1&y=2")!))
+        let text = try #require(pdf.string)
+        #expect(text.contains("[Sunset: image unavailable]"))
+        #expect(text.contains("Paragraph 80."))
+        #expect(try await editor.snapshot() == source)
+    }
+
+    private func show(_ editor: EditorController) -> NSWindow {
+        let window = ReadingPanel(contentRect: NSRect(x: 100, y: 100, width: 400, height: 500),
+                                  styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = editor.webView
+        window.makeKeyAndOrderFront(nil)
+        return window
+    }
+
+    @Test(arguments: ["copy", "cut", "print"], [true, false])
+    func whatRunsBesideAPDFTakesItsOwnPictures(operation: String, readable: Bool) async throws {
+        let folder = try temporaryFolder()
+        defer { discard(folder) }
+        let images = FolderImageStore(besideStoreAt: folder.appending(path: "store.json"))
+        let picture = makePhoto(3000, 100)
+        let references = [try await images.save(picture), try await images.save(makePNG())]
+        if !readable { discard(try #require(await images.url(for: references[1].path))) }
+        let editor = EditorController(images: images)
+        let window = show(editor)
+        defer { window.orderOut(nil); window.contentView = nil; window.close() }
+        var warnings: [String] = []
+        editor.onWarning = { warnings.append($0) }
+        editor.onEditRefused = { warnings.append($0) }
+        let source = "Before\n\n![One](\(references[0].path))\n\n![Two](\(references[1].path))\n\nAfter\n"
+        editor.load(source)
+        _ = try await editor.snapshot()
+        editor.focus()
+        editor.webView.selectAll(nil)
+        // InkKit takes the selection from a later selectionchange event.
+        try await Task.sleep(for: .milliseconds(300))
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        let before = pasteboard.changeCount
+        let output = try #require(try await editor.webView.callAsyncJavaScript("""
+        const first = window.editor.printable(1, true)
+        const printed = operation === 'print' ? window.editor.printable(1) : undefined
+        if (operation !== 'print')
+          document.querySelector('.ProseMirror').dispatchEvent(new ClipboardEvent(operation, { bubbles: true, cancelable: true }))
+        const pdfs = await Promise.all([first, window.editor.printable(1, true)])
+        const print = await printed
+        return { printError: print?.snapshotError ?? '', printHTML: print?.html ?? '',
+                 pdfs: pdfs.map(pdf => pdf.snapshotError ?? pdf.warnings.map(warning => warning.description).join()) }
+        """, arguments: ["operation": operation], in: nil, contentWorld: .page) as? [String: Any])
+        let whole = picture.base64EncodedString()
+        if operation == "print" {
+            #expect((output["printHTML"] as? String)?.contains(whole) == readable)
+            #expect(output["printError"] as? String == (readable ? "" : "image-unavailable"))
+            #expect(output["pdfs"] as? [String] == (readable ? ["", ""] : ["Two", "Two"]))
+        } else if operation == "cut", !readable {
+            for _ in 0..<100 where warnings.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+            #expect(warnings.count == 1)
+            #expect(pasteboard.changeCount == before)
+        } else {
+            for _ in 0..<200 where pasteboard.changeCount == before { try await Task.sleep(for: .milliseconds(20)) }
+            let rich = try NSAttributedString(data: #require(pasteboard.data(forType: .rtfd)), options: [.documentType: NSAttributedString.DocumentType.rtfd], documentAttributes: nil)
+            var copied: [Data] = []
+            rich.enumerateAttribute(.attachment, in: NSRange(location: 0, length: rich.length)) { value, _, _ in
+                if let bytes = (value as? NSTextAttachment)?.fileWrapper?.regularFileContents { copied.append(bytes) }
+            }
+            #expect(copied.count == (readable ? 2 : 1))
+            #expect(copied.first == picture)
+            #expect(warnings.count == (readable ? 0 : 1))
+        }
+        var left = try await editor.snapshot()
+        for _ in 0..<100 where operation == "cut" && readable && left.contains("![") {
+            try await Task.sleep(for: .milliseconds(20))
+            left = try await editor.snapshot()
+        }
+        if operation == "cut", readable { #expect(!left.contains("![")) } else { #expect(left == source) }
+    }
+
+    @Test func aPDFIsMadeWhileThePersonTypes() async throws {
+        let folder = try temporaryFolder()
+        defer { discard(folder) }
+        let images = FolderImageStore(besideStoreAt: folder.appending(path: "store.json"))
+        var source = "Start\n"
+        for _ in 0..<10 { source += "\n![Photo \\[1\\].png](\(try await images.save(makePhoto(4000, 3000)).path))\n" }
+        let editor = EditorController(images: images)
+        // A page nobody can see runs its timers once a second.
+        let window = show(editor)
+        defer { window.orderOut(nil); window.contentView = nil; window.close() }
+        editor.documentID = "typing"
+        editor.load(source)
+        _ = try await editor.snapshot()
+        _ = try await editor.webView.evaluateJavaScript("""
+        window.typed = 0; window.typing = setInterval(() => { window.typed += 1; window.editor.pasteAsPlainText('x') }, 40); true
+        """)
+        let file = folder.appending(path: "Typing.pdf")
+        let output = try await editor.writePDF(to: file)
+        let typed = try await editor.webView.evaluateJavaScript("clearInterval(window.typing); window.typed") as? Int
+        #expect(try #require(typed) > 10)
+        #expect(output.missingImages.isEmpty)
+        #expect(try #require(PDFDocument(url: file)).pageCount > 1)
+        #expect(try await editor.snapshot().contains("xxxxxxxxxx"))
+    }
+
+    @Test func aPDFIsFinishedWholeWhenItsMemoMovesOrAnotherOpens() async throws {
+        let folder = try temporaryFolder()
+        defer { discard(folder) }
+        let images = HeldImageStore(FolderImageStore(besideStoreAt: folder.appending(path: "store.json")))
+        let source = "Moving\n\n![One](\(try await images.save(makePhoto(3000, 2000)).path))\n\n![Two](\(try await images.save(makePNG()).path))\n"
+        let file = folder.appending(path: "Moving.pdf")
+        for change in ["new ID", "another memo", "a page that failed"] {
+            let editor = EditorController(images: images)
+            editor.documentID = "old"
+            editor.load(source)
+            _ = try await editor.snapshot()
+            // Once the memo has drawn its pictures, only the PDF asks for them.
+            _ = try await editor.webView.callAsyncJavaScript("await Promise.all([...document.images].map(image => image.decode()))", arguments: [:], in: nil, contentWorld: .page)
+            await images.hold()
+            let making = Task { try await editor.writePDF(to: file) }
+            while await !images.asked { try await Task.sleep(for: .milliseconds(5)) }
+            switch change {
+            case "new ID": _ = try await editor.rebind(to: "new")
+            case "another memo":
+                editor.documentID = "other"
+                editor.load("Another\n")
+                #expect(try await editor.snapshot() == "Another\n")
+            default:
+                _ = try await editor.webView.evaluateJavaScript("window.editor.load = () => { throw new Error('broken') }; true")
+                editor.load("Another\n")
+                await #expect(throws: (any Error).self) { try await editor.snapshot() }
+            }
+            await images.release()
+            #expect(try await making.value.missingImages.isEmpty)
+            let text = try #require(PDFDocument(url: file)?.string)
+            #expect(text.contains("Moving"))
+            #expect(!text.contains("Another"))
+            try FileManager.default.removeItem(at: file)
+        }
+    }
+
+    @Test func aPDFAskedForJustBeforeAnotherMemoOpensIsNotMade() async throws {
+        let folder = try temporaryFolder()
+        defer { discard(folder) }
+        let editor = EditorController(images: FakeImageStore())
+        editor.documentID = "first"
+        editor.load("First\n")
+        _ = try await editor.snapshot()
+        let file = folder.appending(path: "First.pdf")
+        let making = Task { try await editor.writePDF(to: file) }
+        // Lets the export ask the page, which can't answer before this test waits again.
+        await Task.yield()
+        editor.documentID = "other"
+        editor.load("Another\n")
+        do {
+            _ = try await making.value
+            Issue.record("exported a memo that had left the screen")
+        } catch { #expect(error.localizedDescription == "Your memo changed. Try again.") }
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+    }
+
+    @Test func aTableKeepsItsRightBorderOnThePage() async throws {
+        let folder = try temporaryFolder()
+        defer { discard(folder) }
+        let editor = EditorController(images: FakeImageStore())
+        editor.documentID = "border"
+        editor.load("| a | b |\n| - | - |\n| x | y |\n| x | y |\n")
+        let file = folder.appending(path: "Table.pdf")
+        _ = try await editor.writePDF(to: file)
+        let page = try #require(PDFDocument(url: file)?.page(at: 0))
+        let size = page.bounds(for: .mediaBox).size
+        let image = page.thumbnail(of: NSSize(width: size.width * 2, height: size.height * 2), for: .mediaBox)
+        let tiff = try #require(image.tiffRepresentation)
+        let bitmap = try #require(NSBitmapImageRep(data: tiff))
+        func inked(_ x: Int, _ y: Int) -> Bool { (bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceGray)?.whiteComponent ?? 1) < 0.9 }
+        // The tallest unbroken line in each half: the outer borders of the table.
+        func tallest(_ columns: Range<Int>) -> Int {
+            columns.map { x in
+                var best = 0, run = 0
+                for y in 0..<bitmap.pixelsHigh / 3 { run = inked(x, y) ? run + 1 : 0; best = max(best, run) }
+                return best
+            }.max() ?? 0
+        }
+        let middle = bitmap.pixelsWide / 2
+        let left = tallest(0..<middle - 40), right = tallest(middle + 40..<bitmap.pixelsWide)
+        #expect(left > 80)
+        #expect(abs(left - right) <= 4)
+    }
+
+    @Test func aMemoForOtherAppsHasEmptyLinesAndReadablePlainText() async throws {
+        let editor = EditorController(images: FakeImageStore())
+        editor.documentID = "text"
+        let source = "# Trip\n\n<br />\n\n**Bold** words\n\n- [x] Done\n- Plain\n\n| a | b |\n| - | - |\n| x | y |\n\n![Sunset|300](images/\(String(repeating: "a", count: 64)).png)\n"
+        editor.load(source)
+        let memo = try await editor.portable()
+        #expect(memo.markdown == source.replacing("<br />\n", with: ""))
+        #expect(memo.text.hasSuffix("Sunset"))
+        #expect(memo.text.contains("Bold words"))
+        #expect(!memo.text.contains("**"))
+        #expect(memo.text.contains("[x] Done"))
+        #expect(memo.text.contains("x\ty"))
+        #expect(try await editor.snapshot() == source)
+    }
+
     @Test func aSortThatDoesNotApplyRetainsTheMemo() async throws {
         let editor = EditorController(images: FakeImageStore())
         editor.documentID = "table"
@@ -1161,6 +1385,35 @@ private actor SuspendedImageStore: ImageStore {
     }
     func url(for path: String) async -> URL? { await backing?.url(for: path) }
     func removeOrphans(keeping used: Set<String>) {}
+}
+
+private actor HeldImageStore: ImageStore {
+    private let backing: any ImageStore
+    private var holding = false
+    private(set) var asked = false
+    init(_ backing: any ImageStore) { self.backing = backing }
+    func hold() { holding = true; asked = false }
+    func release() { holding = false }
+    func save(_ data: Data) async throws -> ImageReference { try await backing.save(data) }
+    func url(for path: String) async -> URL? {
+        asked = true
+        while holding { try? await Task.sleep(for: .milliseconds(5)) }
+        return await backing.url(for: path)
+    }
+    func removeOrphans(keeping used: Set<String>) {}
+}
+
+@MainActor
+private func makePhoto(_ width: Int, _ height: Int) -> Data {
+    let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height, bitsPerSample: 8, samplesPerPixel: 3, hasAlpha: false, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+    var random = SystemRandomNumberGenerator()
+    let bytes = UnsafeMutableRawBufferPointer(start: bitmap.bitmapData!, count: bitmap.bytesPerRow * height)
+    // Noise in blocks, so that it takes the room of a photograph and not more.
+    for row in 0..<height {
+        if row % 8 == 0 { for column in stride(from: 0, to: bitmap.bytesPerRow, by: 24) { let shade = UInt8.random(in: 0...255, using: &random); for offset in column..<min(column + 24, bitmap.bytesPerRow) { bytes[row * bitmap.bytesPerRow + offset] = shade } } }
+        else { memcpy(bitmap.bitmapData! + row * bitmap.bytesPerRow, bitmap.bitmapData! + (row - 1) * bitmap.bytesPerRow, bitmap.bytesPerRow) }
+    }
+    return bitmap.representation(using: .jpeg, properties: [.compressionFactor: 0.9])!
 }
 
 @MainActor
