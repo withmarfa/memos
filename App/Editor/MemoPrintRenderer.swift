@@ -29,7 +29,11 @@ final class MemoPrintRenderer: NSObject, WKNavigationDelegate {
                 self.complete(MemoEditorError.unavailable)
             }
         }
+        // Without room at the sides, the page cuts the right border off a table or a code block.
         _ = try await view.callAsyncJavaScript("""
+        const room = document.createElement('style');
+        room.textContent = '@media print { body { padding-inline: 2px !important } }';
+        document.head.append(room);
         await Promise.race([
           (async () => { await document.fonts.ready; await Promise.all(Array.from(document.images, image => image.decode())); })(),
           new Promise((_, reject) => setTimeout(() => reject(new Error('Print content could not finish loading.')), 15000))

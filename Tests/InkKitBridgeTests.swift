@@ -528,6 +528,34 @@ struct InkKitBridgeTests {
         #expect(try await editor.snapshot() == source)
     }
 
+    @Test func aTableKeepsItsRightBorderOnThePage() async throws {
+        let folder = try temporaryFolder()
+        defer { discard(folder) }
+        let editor = EditorController(images: FakeImageStore())
+        editor.documentID = "border"
+        editor.load("| a | b |\n| - | - |\n| x | y |\n| x | y |\n")
+        let file = folder.appending(path: "Table.pdf")
+        _ = try await editor.writePDF(to: file)
+        let page = try #require(PDFDocument(url: file)?.page(at: 0))
+        let size = page.bounds(for: .mediaBox).size
+        let image = page.thumbnail(of: NSSize(width: size.width * 2, height: size.height * 2), for: .mediaBox)
+        let tiff = try #require(image.tiffRepresentation)
+        let bitmap = try #require(NSBitmapImageRep(data: tiff))
+        func inked(_ x: Int, _ y: Int) -> Bool { (bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceGray)?.whiteComponent ?? 1) < 0.9 }
+        // The tallest unbroken line in each half: the outer borders of the table.
+        func tallest(_ columns: Range<Int>) -> Int {
+            columns.map { x in
+                var best = 0, run = 0
+                for y in 0..<bitmap.pixelsHigh / 3 { run = inked(x, y) ? run + 1 : 0; best = max(best, run) }
+                return best
+            }.max() ?? 0
+        }
+        let middle = bitmap.pixelsWide / 2
+        let left = tallest(0..<middle - 40), right = tallest(middle + 40..<bitmap.pixelsWide)
+        #expect(left > 80)
+        #expect(abs(left - right) <= 4)
+    }
+
     @Test func plainTextReadsWithoutMarkdown() async throws {
         let editor = EditorController(images: FakeImageStore())
         editor.documentID = "text"
