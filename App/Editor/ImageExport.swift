@@ -24,7 +24,7 @@ struct ImageExport {
     }
 }
 
-// A photograph holds many times the pixels a page shows, which made a memo of ten a file of over 100 MB.
+// Ten photographs at full size make a PDF of over 100 MB.
 enum PrintSize {
     // About 300 to the inch across the text of a page.
     static let longestSide = 2400

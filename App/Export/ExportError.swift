@@ -22,11 +22,20 @@ struct ExportFailure: LocalizedError {
         case ExportError.pdfNotMade:
             return "The PDF couldn’t be made. Try again, or choose another format."
         default:
-            return diskReason ?? cause.localizedDescription
+            if let diskReason { return diskReason }
+            // A file error's own words can name a picture's stored file.
+            if cause is MemoEditorError { return cause.localizedDescription }
+            return destination == nil ? "The file couldn’t be made. Try again."
+                : "The file couldn’t be saved in \(place). Try again, or choose another place."
         }
     }
 
-    private var place: String { destination.map { "“\($0.deletingLastPathComponent().lastPathComponent)”" } ?? "that place" }
+    private var place: String {
+        guard let destination else { return "that place" }
+        var isFolder: ObjCBool = false
+        let exists = FileManager.default.fileExists(atPath: destination.path, isDirectory: &isFolder)
+        return "“\((exists && isFolder.boolValue ? destination : destination.deletingLastPathComponent()).lastPathComponent)”"
+    }
 
     private var diskReason: String? {
         var error: NSError? = cause as NSError

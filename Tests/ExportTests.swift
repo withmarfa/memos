@@ -285,6 +285,28 @@ import Testing
         #expect(ExportFailure(title: "Trip", cause: error).recoverySuggestion == "There isn’t enough space on the disk. Free up some space, or choose another disk.")
     }
 
+    @Test func aFolderThatCantBeAddedToIsTheOneNamed() async throws {
+        defer { finish() }
+        let url = folder.appending(path: "Trip")
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: url.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path) }
+        let memo = await open("Trip\n\n![](\(try await picture(1).path))\n")
+        memo.model.chooseExport = { _ in ExportChoice(url: url, format: .markdown) }
+        await memo.model.export()
+        #expect(memo.alerts.words == ["“Trip” wasn’t exported. You don’t have permission to save in “Trip”. Choose another place."])
+    }
+
+    @Test func aFailedWriteNeverShowsAStoredName() {
+        let stored = "\(String(repeating: "a", count: 64)).png"
+        let error = NSError(domain: NSCocoaErrorDomain, code: CocoaError.fileWriteUnknown.rawValue, userInfo: [
+            NSFilePathErrorKey: "/Volumes/Disk/Trip/images/\(stored)", NSUnderlyingErrorKey: NSError(domain: NSPOSIXErrorDomain, code: Int(EIO)),
+        ])
+        #expect(error.localizedDescription.contains(stored))
+        #expect(ExportFailure(title: "Trip", cause: error, destination: URL(filePath: "/Volumes/Disk/Trip")).recoverySuggestion
+            == "The file couldn’t be saved in “Disk”. Try again, or choose another place.")
+    }
+
     @Test func searchFindsCommandsByMeaning() async {
         defer { finish() }
         let model = await open("Trip\n").model

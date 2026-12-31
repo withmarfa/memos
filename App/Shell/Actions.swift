@@ -53,24 +53,24 @@ extension AppModel {
             },
             PaletteItem(
                 id: "copy", title: "Copy as Markdown", symbol: "doc.on.clipboard",
-                shortcut: shortcuts.label(.copyMarkdown), section: "Export", words: ["export", "md"]
+                shortcut: shortcuts.label(.copyMarkdown), section: "Export", searchWords: ["export", "md"]
             ) {
                 Task { await self.copyAsMarkdown() }
             },
             PaletteItem(
                 id: "export", title: Shortcut.export.title, subtitle: ExportFormat.summary, symbol: "square.and.arrow.down",
                 shortcut: shortcuts.label(.export), section: "Export", restoresEditor: false,
-                words: ["save as", "pdf", "markdown", "md", "plain text", "txt", "file", "download"]
+                searchWords: ["save as", "pdf", "markdown", "md", "plain text", "txt", "file", "download"]
             ) {
                 Task { await self.export() }
             },
             PaletteItem(
                 id: "share", title: "Share…", symbol: "square.and.arrow.up", section: "Export", restoresEditor: false,
-                words: ["export", "send", "mail", "message", "airdrop"]
+                searchWords: ["export", "send", "mail", "message", "airdrop"]
             ) {
                 Task { await self.share() }
             },
-            PaletteItem(id: "print", title: "Print…", symbol: "printer", section: "Export", restoresEditor: false, words: ["pdf", "paper"]) {
+            PaletteItem(id: "print", title: "Print…", symbol: "printer", section: "Export", restoresEditor: false, searchWords: ["pdf", "paper"]) {
                 self.printMemo()
             },
             PaletteItem(
@@ -96,7 +96,7 @@ extension AppModel {
         guard !needle.isEmpty else { return paletteItems }
         let (titled, others) = (paletteItems.filter { $0.title.hasWord(startingWith: needle) },
                                 paletteItems.filter { !$0.title.hasWord(startingWith: needle) })
-        return (titled + others.filter { $0.words.contains { $0.hasWord(startingWith: needle) } }).map { item in
+        return (titled + others.filter { $0.searchWords.contains { $0.hasWord(startingWith: needle) } }).map { item in
             // The best match comes first, so the results no longer follow the sections.
             var item = item
             item.section = nil

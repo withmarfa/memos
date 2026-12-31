@@ -5,7 +5,6 @@ struct ExportPicture: Sendable {
     let data: Data
 }
 
-// The memo's Markdown beside the `images` folder its references name.
 struct MemoFolder: Sendable {
     let markdown: String
     let pictures: [ExportPicture]

@@ -11,8 +11,7 @@ struct PaletteItem: Identifiable {
     var section: String? = nil
     var enabled = true
     var restoresEditor = true
-    // What a person may type for it besides its title.
-    var words: [String] = []
+    var searchWords: [String] = []
     let action: () -> Void
 }
 
