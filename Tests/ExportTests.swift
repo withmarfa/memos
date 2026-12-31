@@ -203,6 +203,17 @@ import Testing
         }
     }
 
+    @Test func theMemoHasTheKeyboardAfterPrinting() async throws {
+        defer { finish() }
+        let memo = await open("Trip\n")
+        await memo.model.printMemo()
+        #expect(memo.editor.focusCount == 1)
+        memo.editor.printError = MemoEditorError.documentChanged
+        await memo.model.printMemo()
+        #expect(memo.editor.focusCount == 2)
+        #expect(memo.alerts.words == ["Your memo changed. Try again."])
+    }
+
     @Test func cancellingWritesAndSaysNothing() async throws {
         defer { finish() }
         let memo = await open("Trip\n")

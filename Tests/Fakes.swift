@@ -113,7 +113,8 @@ final class FakeEditor: Editing {
     func undo() {}
     func redo() {}
     func replace(_ search: String, with replacement: String, all: Bool) {}
-    func printDocument() async throws {}
+    var printError: (any Error)?
+    func printDocument() async throws { if let printError { throw printError } }
     func portableMarkdown() async throws -> String { try await snapshot() }
     var plainTextOutput = ""
     var pdfOutput = PDFExport()

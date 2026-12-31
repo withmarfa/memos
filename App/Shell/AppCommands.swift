@@ -40,7 +40,7 @@ struct AppCommands: Commands {
             Button("Redo") { if editorOwnsHistory { model.editor.redo() } else { NSApp.keyWindow?.firstResponder?.undoManager?.redo() } }.keyboardShortcut("z", modifiers: [.command, .shift]).disabled(!canRedo)
         }
         CommandGroup(replacing: .printItem) {
-            Button("Print…") { model.printMemo() }.disabled(model.current == nil)
+            Button("Print…") { Task { await model.printMemo() } }.disabled(model.current == nil)
         }
         CommandGroup(after: .pasteboard) {
             Button("Paste as Plain Text") { model.pasteAsPlainText() }

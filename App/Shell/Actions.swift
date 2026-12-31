@@ -71,7 +71,7 @@ extension AppModel {
                 Task { await self.share() }
             },
             PaletteItem(id: "print", title: "Print…", symbol: "printer", section: "Export", restoresEditor: false, searchWords: ["pdf", "paper"]) {
-                self.printMemo()
+                Task { await self.printMemo() }
             },
             PaletteItem(
                 id: "float", title: floating ? "Turn Off Always on Top" : "Turn On Always on Top",

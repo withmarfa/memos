@@ -672,11 +672,9 @@ final class AppModel {
 
     func table(_ command: String) { editor.table(command) }
 
-    func printMemo() {
-        Task {
-            do { try await editor.printDocument() }
-            catch { editor.onWarning(error.localizedDescription) }
-        }
+    func printMemo() async {
+        do { try await editor.printDocument() } catch { editor.onWarning(error.localizedDescription) }
+        editor.focus()
     }
 
     func replaceFound(all: Bool) {
