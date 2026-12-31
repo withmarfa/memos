@@ -60,7 +60,7 @@ struct ImageReference: Hashable, Sendable {
 
     static func references(in markdown: String) -> Set<String> { Set(pictures(in: markdown).map(\.path)) }
 
-    // Found by name alone: a picture missed here is left behind when its memo moves or is exported, and one too many costs nothing.
+    // Found by name alone, links included: a picture missed here is left behind when its memo moves or is exported.
     static func pictures(in markdown: String) -> [ImageReference] {
         var seen: Set<String> = []
         return markdown.matches(of: name).compactMap { match in
