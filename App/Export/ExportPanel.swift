@@ -12,8 +12,9 @@ final class ExportPanel: NSObject, NSOpenSavePanelDelegate {
         panel.delegate = self
         panel.allowedContentTypes = ExportFormat.allCases.map(type)
         panel.showsContentTypes = true
-        panel.currentContentType = type(of: request.format)
         panel.nameFieldStringValue = [request.name, type(of: request.format).preferredFilenameExtension].compactMap(\.self).joined(separator: ".")
+        // After the name: a name without an extension, as a folder has, sets the first type.
+        panel.currentContentType = type(of: request.format)
         panel.isExtensionHidden = false
         panel.canCreateDirectories = true
         panel.showsTagField = false

@@ -452,6 +452,7 @@ import Testing
         #expect(plain.message(for: .markdown) == "Export “Plan 2.0”")
         let pictures = ExportPanel(ExportRequest(title: "Trip", hasPictures: true, format: .markdown))
         #expect(pictures.panel.nameFieldStringValue == "Trip")
+        #expect(pictures.panel.currentContentType == ExportFormat.markdown.contentType(withPictures: true))
         #expect(pictures.panel.message == "The memo and its pictures are saved together in a folder.")
         #expect(pictures.message(for: .pdf) == "Export “Trip”")
     }
