@@ -85,6 +85,38 @@ function encode(bytes: Uint8Array): string {
 function decode(value: string): Uint8Array {
   return Uint8Array.from(atob(value), (character) => character.charCodeAt(0))
 }
+// InkKit prints a document only if every image has bytes, and calls an image without them unavailable in plain
+// text. This stands in where there are none or none are needed; the bytes after the PNG's end keep it unlike any
+// image a memo holds.
+const standIn: PortableImage = {
+  bytes: decode(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggm1pc3Npbmc=',
+  ),
+  mimeType: 'image/png',
+}
+const standInSource = `data:image/png;base64,${encode(standIn.bytes)}`
+let imageExport: 'required' | 'optional' | 'none' = 'required'
+async function exportingImages<T>(mode: typeof imageExport, operation: () => Promise<T>) {
+  imageExport = mode
+  try {
+    return await operation()
+  } finally {
+    imageExport = 'required'
+  }
+}
+function describeMissingImages(html: string): { html: string; missingImages: string[] } {
+  if (!html.includes(standInSource)) return { html, missingImages: [] }
+  const page = new DOMParser().parseFromString(html, 'text/html')
+  const missingImages: string[] = []
+  for (const image of [...page.images]) {
+    if (image.src !== standInSource) continue
+    missingImages.push(image.alt)
+    const note = page.createElement('em')
+    note.textContent = image.alt ? `[Picture left out: ${image.alt}]` : '[Picture left out]'
+    image.replaceWith(note)
+  }
+  return { html: '<!DOCTYPE html>\n' + page.documentElement.outerHTML, missingImages }
+}
 const images: ImageAdapter = {
   presentation(reference) {
     return /^images\/[0-9a-f]{64}\.(?:png|jpg|gif|webp)$/.test(reference)
@@ -101,9 +133,16 @@ const images: ImageAdapter = {
     return { reference: reply.reference }
   },
   async exportImage(reference: string, context: DocumentContext): Promise<PortableImage> {
-    const reply = await imageRequest('export', context, { reference })
-    if (!reply.bytesBase64 || !reply.mimeType) throw new Error('Image bytes unavailable')
-    return { bytes: decode(reply.bytesBase64), mimeType: reply.mimeType }
+    if (imageExport === 'none') return standIn
+    const optional = imageExport === 'optional'
+    try {
+      const reply = await imageRequest('export', context, { reference })
+      if (!reply.bytesBase64 || !reply.mimeType) throw new Error('Image bytes unavailable')
+      return { bytes: decode(reply.bytesBase64), mimeType: reply.mimeType }
+    } catch (error) {
+      if (optional) return standIn
+      throw error
+    }
   },
   contextMenu(reference, point) {
     post({ type: 'imageMenu', reference, x: point.clientX, y: point.clientY })
@@ -288,6 +327,14 @@ function command<T>(operation: () => T): T | { commandError: string; message: st
     throw error
   }
 }
+// An expected rejection must not reach WKWebView's global script-error listener.
+function snapshotRejection(error: unknown) {
+  if (!(error instanceof InkKitError)) throw error
+  return {
+    snapshotError: error.code,
+    ...errorFields(error, generation, editor, diagnosticsEnabled),
+  }
+}
 const facade = {
   setDiagnosticsEnabled(enabled: boolean) {
     diagnosticsEnabled = enabled
@@ -372,17 +419,21 @@ const facade = {
     try {
       return editor.snapshot(expectedGeneration)
     } catch (error) {
-      // An expected rejection must not reach WKWebView's global script-error listener.
-      if (error instanceof InkKitError)
-        return {
-          snapshotError: error.code,
-          ...errorFields(error, generation, editor, diagnosticsEnabled),
-        }
-      throw error
+      return snapshotRejection(error)
     }
   },
   viewport: () => editor.viewport(),
   clipboard: () => editor.clipboardSnapshot('document', generation),
+  async plainText(expected: number) {
+    try {
+      const output = await exportingImages('none', () =>
+        editor.clipboardSnapshot('document', expected),
+      )
+      return { documentId: output.documentId, generation: output.generation, text: output.text }
+    } catch (error) {
+      return snapshotRejection(error)
+    }
+  },
   format: (name: FormatCommand, destination: string | null, expected: number) =>
     command(() => {
       if (name !== 'link' || !destination)
@@ -423,23 +474,20 @@ const facade = {
     }),
   undo: (expected: number) => command(() => editor.undo(expected)),
   redo: (expected: number) => command(() => editor.redo(expected)),
-  async printable(expected: number) {
+  async printable(expected: number, leaveOutMissingImages = false) {
     try {
-      const output = await editor.printableSnapshot(expected)
+      const output = await exportingImages(leaveOutMissingImages ? 'optional' : 'required', () =>
+        editor.printableSnapshot(expected),
+      )
       return {
         documentId: output.documentId,
         generation: output.generation,
         revision: output.revision,
-        html: output.html,
         warnings: output.warnings,
+        ...describeMissingImages(output.html),
       }
     } catch (error) {
-      if (error instanceof InkKitError)
-        return {
-          snapshotError: error.code,
-          ...errorFields(error, generation, editor, diagnosticsEnabled),
-        }
-      throw error
+      return snapshotRejection(error)
     }
   },
   insertPaths: (paths: string[], x: number, y: number, expected: number) =>

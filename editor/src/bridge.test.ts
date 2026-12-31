@@ -46,7 +46,8 @@ interface Bridge {
   clipboard(): Promise<Message>
   imageResponse(requestId: string, value: Record<string, string>): void
   clipboardResponse(requestId: string, value: Record<string, string>): void
-  printable(generation: number): Promise<Message>
+  printable(generation: number, leaveOutMissingImages?: boolean): Promise<Message>
+  plainText(generation: number): Promise<Message>
   setKeymap(keymap: Record<string, string[]>): void
   setSlashMenuEnabled(enabled: boolean): void
   setPreferences(preferences: {
@@ -524,6 +525,31 @@ describe('a memo that is reloaded, recovered or refreshed', () => {
     expect(copy).toMatchObject({ generation, documentId: `memo-${generation}` })
     expect(copy.text).toContain('Plain paragraph')
     expect(await bridge().printable(generation)).toMatchObject({ generation })
+  })
+
+  it('gives the memo as plain text without asking for its pictures', async () => {
+    const picture = `images/${'a'.repeat(64)}.png`
+    open(
+      `# Title\n\n- [x] Done\n- Plain\n\n| a | b |\n| - | - |\n| x | y |\n\n![Sea](${picture})\n`,
+    )
+    const output = await bridge().plainText(generation)
+    expect(output).toMatchObject({ generation, documentId: `memo-${generation}` })
+    expect(output.text).toContain('[x] Done')
+    expect(output.text).toContain('a\tb')
+    expect(of('imageRequest')).toEqual([])
+    // The same memo does ask when its pictures are wanted.
+    void bridge()
+      .clipboard()
+      .catch(() => {})
+    await vi.waitFor(() => expect(of('imageRequest')).toHaveLength(1))
+    bridge().imageResponse(of('imageRequest')[0]!.requestId as string, { error: 'gone' })
+  })
+
+  it('reports plain text asked for another memo instead of failing the page', async () => {
+    open()
+    expect(await bridge().plainText(generation + 1)).toMatchObject({
+      snapshotError: 'stale-document',
+    })
   })
 })
 
