@@ -203,6 +203,41 @@ import Testing
         }
     }
 
+    @Test(arguments: ExportFormat.allCases)
+    func theSameMemoUnderANewIDIsStillExported(format: ExportFormat) async throws {
+        defer { finish() }
+        let memo = await open("First\n")
+        memo.editor.plainTextOutput = "First"
+        let id = try #require(memo.model.current?.id), new = UUID()
+        let url = folder.appending(path: "out")
+        memo.model.chooseExport = { _ in
+            await memo.model.followMovedIDs([id: new])
+            return ExportChoice(url: url, format: format)
+        }
+        await memo.model.export()
+        #expect(memo.model.current?.id == new)
+        #expect(memo.alerts.words.isEmpty)
+        #expect(try String(contentsOf: url, encoding: .utf8).hasSuffix("First\n"))
+    }
+
+    @Test(arguments: ChangeableStore.Recovery.allCases)
+    func aMemoKeptApartBehindThePanelIsStillExported(recovery: ChangeableStore.Recovery) async throws {
+        defer { finish() }
+        let memo = await open("First\n")
+        let id = try #require(memo.model.current?.id)
+        let url = folder.appending(path: "out")
+        memo.model.chooseExport = { _ in
+            await memo.store.failNextUpdate(recovery)
+            memo.editor.type("First, edited\n")
+            await memo.model.flush()
+            return ExportChoice(url: url, format: .pdf)
+        }
+        await memo.model.export()
+        #expect(memo.model.current?.id != id)
+        #expect(memo.alerts.words.isEmpty)
+        #expect(try String(contentsOf: url, encoding: .utf8) == "%PDF First, edited\n")
+    }
+
     @Test func theMemoHasTheKeyboardAfterPrinting() async throws {
         defer { finish() }
         let memo = await open("Trip\n")

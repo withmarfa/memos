@@ -190,6 +190,7 @@ final class AppModel {
     @ObservationIgnored private var unsaved: String?
     @ObservationIgnored private var sharePicker: NSSharingServicePicker?
     @ObservationIgnored private var exporting = false
+    @ObservationIgnored private var exportedID: Memo.ID?
     @ObservationIgnored var chooseExport: @MainActor (ExportRequest) async -> ExportChoice? = { _ in nil }
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     @ObservationIgnored private var storeChangeTask: Task<Void, Never>?
@@ -362,6 +363,7 @@ final class AppModel {
         if let last = defaults.string(forKey: Self.lastMemoKey).flatMap(UUID.init(uuidString:)), let new = moved[last] {
             defaults.set(new.uuidString, forKey: Self.lastMemoKey)
         }
+        if let exported = exportedID, let new = moved[exported] { exportedID = new }
         guard let open = current, let new = moved[open.id] else { return }
         let memo = Memo(id: new, markdown: open.markdown, favorite: open.favorite, createdAt: open.createdAt, updatedAt: open.updatedAt)
         do {
@@ -713,6 +715,7 @@ final class AppModel {
         showWindowIfHidden()
         do {
             let (id, markdown) = try await markdownForOtherApps()
+            exportedID = id
             let title = Memo.title(for: markdown)
             let format = defaults.string(forKey: Self.exportFormatKey).flatMap(ExportFormat.init(rawValue:)) ?? .pdf
             let request = ExportRequest(title: title, hasPictures: !ImageReference.references(in: markdown).isEmpty, format: format)
@@ -721,7 +724,7 @@ final class AppModel {
             guard let choice = await chooseExport(request) else { return }
             defaults.set(choice.format.rawValue, forKey: Self.exportFormatKey)
             do {
-                try await write(markdown, of: id, to: choice)
+                try await write(markdown, to: choice)
             } catch {
                 throw ExportFailure(title: title, cause: error, destination: choice.url)
             }
@@ -733,10 +736,10 @@ final class AppModel {
         return await ExportPanel(request).choose(in: window)
     }
 
-    private func write(_ markdown: String, of id: Memo.ID, to choice: ExportChoice) async throws {
+    private func write(_ markdown: String, to choice: ExportChoice) async throws {
         // The Markdown was read before the panel opened. The other formats are read from the page, which must
         // still hold that memo.
-        guard choice.format == .markdown || current?.id == id else { throw ExportError.anotherMemoOpened }
+        guard choice.format == .markdown || current?.id == exportedID else { throw ExportError.anotherMemoOpened }
         switch choice.format {
         case .pdf:
             let made = FileManager.default.temporaryDirectory.appending(path: "Export-\(UUID().uuidString).pdf")
@@ -1228,6 +1231,7 @@ final class AppModel {
         let live = try await editor.rebind(to: String(describing: memo.id))
         guard current?.id == originalID else { return }
         let latest = unsaved != reported ? unsaved ?? live : live
+        if exportedID == originalID { exportedID = memo.id }
         current = memo
         savedMarkdown = memo.markdown
         unsaved = nil
