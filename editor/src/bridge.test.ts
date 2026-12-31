@@ -1,5 +1,5 @@
 import { userMessage } from './diagnostics'
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   InkKitEditor,
   InkKitError,
@@ -64,6 +64,7 @@ interface Bridge {
 }
 
 const posted: Message[] = []
+let onPost: ((message: Message) => void) | undefined
 const mount = vi.spyOn(InkKitEditor, 'mount')
 let inkkit: InkKitEditor
 let events: EditorEvents
@@ -76,7 +77,14 @@ beforeAll(async () => {
   document.body.innerHTML = '<div id="editor"></div>'
   Object.assign(window, {
     webkit: {
-      messageHandlers: { host: { postMessage: (message: Message) => posted.push(message) } },
+      messageHandlers: {
+        host: {
+          postMessage(message: Message) {
+            posted.push(message)
+            onPost?.(message)
+          },
+        },
+      },
     },
   })
   await import('./main')
@@ -550,6 +558,205 @@ describe('a memo that is reloaded, recovered or refreshed', () => {
     expect(await bridge().plainText(generation + 1)).toMatchObject({
       snapshotError: 'stale-document',
     })
+  })
+})
+
+describe('a PDF', () => {
+  const [sea, sky] = ['a', 'b'].map((digit) => `images/${digit.repeat(64)}.png`) as [string, string]
+  const pictures = `Before\n\n![Sea](${sea})\n\n![Sky](${sky})\n\nAfter\n`
+  const png = [137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1]
+  const bytes = (...tail: number[]) => btoa(String.fromCharCode(...png, ...tail))
+  const [original, reduced, corrupt] = [bytes(1), bytes(2), bytes(3)]
+  let answer: (request: Message) => Record<string, string>
+  let wait = 5
+
+  // jsdom decodes no picture, so this stands in for the web view's decoder.
+  class Decoder extends EventTarget {
+    naturalWidth = 1
+    naturalHeight = 1
+    onload?: () => void
+    #src = ''
+    get src() {
+      return this.#src
+    }
+    set src(value: string) {
+      this.#src = value
+      if (value) setTimeout(() => this.onload?.())
+    }
+    decode = async () => {
+      if (this.#src.endsWith(corrupt)) throw new Error('corrupt')
+    }
+  }
+
+  beforeEach(() => {
+    wait = 5
+    vi.stubGlobal('Image', Decoder)
+    URL.createObjectURL = () => 'blob:picture'
+    URL.revokeObjectURL = () => {}
+    answer = (request) => ({
+      bytesBase64: request.forPDF ? reduced : original,
+      mimeType: 'image/png',
+    })
+    onPost = (message) => {
+      const id = message.requestId as string
+      if (message.type === 'imageRequest')
+        setTimeout(() => bridge().imageResponse(id, answer(message)), wait)
+      if (message.type === 'writeClipboard') setTimeout(() => bridge().clipboardResponse(id, {}), 5)
+    }
+  })
+  afterEach(() => {
+    onPost = undefined
+    vi.unstubAllGlobals()
+  })
+
+  const pdf = () => bridge().printable(generation, true)
+  const requests = (forPDF: boolean) =>
+    of('imageRequest').filter((request) => Boolean(request.forPDF) === forPDF)
+  const count = (text: unknown, part: string) => String(text).split(part).length - 1
+
+  function press(type: 'copy' | 'cut'): void {
+    const { snapshotId, text } = inkkit.textSnapshot(generation)
+    inkkit.selectTextRange({ snapshotId, from: 0, to: text.length })
+    document
+      .querySelector('.ProseMirror')!
+      .dispatchEvent(new Event(type, { bubbles: true, cancelable: true }))
+  }
+
+  for (const readable of [true, false]) {
+    const state = readable ? 'can' : 'cannot'
+    // The PDF asked for first is still being made, and one more is asked for straight after.
+    const beside = (operation: () => unknown) => {
+      open(pictures)
+      if (!readable) answer = () => ({ error: 'gone' })
+      const first = pdf()
+      const result = operation()
+      return { result, pdfs: Promise.all([first, pdf()]) }
+    }
+
+    for (const type of ['copy', 'cut'] as const)
+      it(`leaves a ${type} beside it whole when its pictures ${state} be read`, async () => {
+        const { pdfs } = beside(() => press(type))
+        if (readable) {
+          await vi.waitFor(() => expect(of('writeClipboard')).toHaveLength(1))
+          const [written] = of('writeClipboard') as [Message]
+          expect(written.images).toMatchObject([
+            { bytesBase64: original },
+            { bytesBase64: original },
+          ])
+          if (type === 'cut') await vi.waitFor(() => expect(saved()).not.toContain('!['))
+          else expect(saved()).toBe(pictures)
+        } else {
+          await vi.waitFor(() => expect(of('editorWarning')).toHaveLength(1))
+          expect(of('writeClipboard')).toHaveLength(type === 'cut' ? 0 : 1)
+          if (type === 'copy') expect(of('writeClipboard')[0]).toMatchObject({ images: [] })
+          expect(saved()).toBe(pictures)
+        }
+        expect(requests(false)).toHaveLength(2)
+        await pdfs
+      })
+
+    it(`leaves a print beside it whole when its pictures ${state} be read`, async () => {
+      const { result, pdfs } = beside(() => bridge().printable(generation))
+      const printed = (await result) as Message
+      if (readable) expect(count(printed.html, original)).toBe(2)
+      else expect(printed).toMatchObject({ snapshotError: 'image-unavailable' })
+      for (const output of await pdfs) {
+        if (readable) expect(count(output.html, reduced)).toBe(2)
+        else expect(output.missingImages).toEqual(['Sea', 'Sky'])
+      }
+    })
+  }
+
+  it('is made while the memo is typed in, and reads each picture once', async () => {
+    wait = 60
+    open(`${pictures}\n![Sea again](${sea})\n`)
+    let typed = 0
+    const type = () => {
+      caret('Before')
+      inkkit.insertText(`${++typed}`, generation)
+    }
+    const typing = setInterval(type, 20)
+    const making = pdf()
+    type()
+    const output = await making
+    clearInterval(typing)
+    expect(typed).toBeGreaterThan(2)
+    expect(output.missingImages).toEqual([])
+    expect(count(output.html, reduced)).toBe(3)
+    expect(requests(true)).toHaveLength(2)
+    expect(output.html).toMatch(/Before\d/)
+  })
+
+  it('holds the memo as it stood when its pictures are read', async () => {
+    open(pictures)
+    answer = () => {
+      caret('After')
+      inkkit.insertText('Later', generation)
+      return { bytesBase64: reduced, mimeType: 'image/png' }
+    }
+    expect((await pdf()).html).not.toContain('Later')
+    expect(saved()).toContain('AfterLater')
+  })
+
+  it('goes on when the same memo takes a new ID or a newer text from outside', async () => {
+    open(pictures)
+    const making = pdf()
+    const [moved, newer] = [generation + 1, generation + 2]
+    bridge().rebind(generation, moved, `memo-${generation}`, 'moved')
+    const text = pictures.replace('Before', 'Synced')
+    expect(bridge().refresh(moved, newer, 'moved', 'moved', pictures, text)).toMatchObject({
+      applied: true,
+    })
+    generation = newer
+    const output = await making
+    expect(output).toMatchObject({ missingImages: [], documentId: 'moved' })
+    expect(output.html).toContain('Synced')
+  })
+
+  it('ends when another memo is on screen, before or while its pictures are read', async () => {
+    open(pictures)
+    const early = pdf()
+    open('Another\n')
+    expect(await early).toMatchObject({ snapshotError: 'stale-document' })
+    open(pictures)
+    answer = () => {
+      generation += 1
+      bridge().refresh(generation - 1, generation, `memo-${generation - 1}`, 'other', pictures, 'B')
+      return { bytesBase64: reduced, mimeType: 'image/png' }
+    }
+    expect(await pdf()).toMatchObject({ snapshotError: 'stale-document' })
+    expect(requests(true)).toHaveLength(1)
+  })
+
+  it('leaves out a picture whose bytes are no picture', async () => {
+    open(pictures)
+    answer = (request) => ({
+      bytesBase64: request.reference === sea ? corrupt : reduced,
+      mimeType: 'image/png',
+    })
+    const output = await pdf()
+    expect(output.missingImages).toEqual(['Sea'])
+    expect(output.html).toContain('[Picture left out: Sea]')
+    expect(count(output.html, reduced)).toBe(1)
+  })
+
+  it('waits for text that is being composed, but not forever', async () => {
+    open(pictures)
+    const composing = vi
+      .spyOn(inkkit, 'printableSnapshot')
+      .mockRejectedValue(new InkKitError('composition', 'Text composition is in progress'))
+    vi.useFakeTimers()
+    try {
+      const making = pdf()
+      await vi.advanceTimersByTimeAsync(59000)
+      const tries = composing.mock.calls.length
+      expect(tries).toBeGreaterThan(1000)
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(await making).toMatchObject({ snapshotError: 'composition' })
+    } finally {
+      vi.useRealTimers()
+      composing.mockRestore()
+    }
   })
 })
 

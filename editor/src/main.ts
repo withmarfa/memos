@@ -12,6 +12,7 @@ import {
   type ImageInsertion,
   type ImageImportContext,
   type PortableImage,
+  type PrintableDocument,
   type TextInputPreferences,
 } from '@withmarfa/inkkit'
 import '@withmarfa/inkkit/style.css'
@@ -48,7 +49,7 @@ const replies = new Map<
 >()
 function imageRequest(
   action: string,
-  context: DocumentContext,
+  scope: Pick<DocumentContext, 'documentId' | 'generation'>,
   fields: Record<string, unknown>,
 ): Promise<Record<string, string>> {
   const requestId = crypto.randomUUID()
@@ -71,8 +72,8 @@ function imageRequest(
       type: 'imageRequest',
       action,
       requestId,
-      documentId: context.documentId,
-      generation: context.generation,
+      documentId: scope.documentId,
+      generation: scope.generation,
       ...fields,
     })
   })
@@ -85,31 +86,100 @@ function encode(bytes: Uint8Array): string {
 function decode(value: string): Uint8Array {
   return Uint8Array.from(atob(value), (character) => character.charCodeAt(0))
 }
-// InkKit prints a document only if every image has bytes, and calls an image without them unavailable in plain
-// text. This stands in where there are none or none are needed; the bytes after the PNG's end keep it unlike any
-// image a memo holds.
-const standIn: PortableImage = {
-  bytes: decode(
-    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggm1pc3Npbmc=',
-  ),
-  mimeType: 'image/png',
-}
-const standInSource = `data:image/png;base64,${encode(standIn.bytes)}`
-let imageExport: 'required' | 'optional' | 'none' = 'required'
-async function exportingImages<T>(mode: typeof imageExport, operation: () => Promise<T>) {
-  imageExport = mode
-  try {
-    return await operation()
-  } finally {
-    imageExport = 'required'
+// Stands in for an image while InkKit prepares an export: InkKit 0.8.11 takes no image without bytes, and decodes each
+// one again on every try. The reference follows the PNG's end, padded so that its base64 starts afresh.
+const standInImage =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJgggAA'
+const standInSource = `data:image/png;base64,${standInImage}`
+function standIn(reference: string): PortableImage {
+  return {
+    bytes: decode(standInImage + encode(new TextEncoder().encode(reference))),
+    mimeType: 'image/png',
   }
 }
-function describeMissingImages(html: string): { html: string; missingImages: string[] } {
-  if (!html.includes(standInSource)) return { html, missingImages: [] }
-  const page = new DOMParser().parseFromString(html, 'text/html')
+function standsFor(source: string): string | undefined {
+  if (!source.startsWith(standInSource)) return undefined
+  return new TextDecoder().decode(decode(source.slice(standInSource.length)))
+}
+// InkKit 0.8.11 asks for an output's first image before the call that makes the output returns, and gives the same
+// operationId with each image after it.
+const standingIn = new Set<string>()
+let starting: ((operationId: string) => void) | undefined
+async function withStandIns<T>(output: () => Promise<T>): Promise<T> {
+  let operation = ''
+  let pending: Promise<T>
+  starting = (operationId) => standingIn.add((operation = operationId))
+  try {
+    pending = output()
+  } finally {
+    starting = undefined
+  }
+  try {
+    return await pending
+  } finally {
+    standingIn.delete(operation)
+  }
+}
+// The generation that first showed the memo on screen. A reload, or a new ID for the same memo, keeps it.
+let shownSince = 0
+function assertStillShown(expected: number): void {
+  if (expected < shownSince || expected > generation)
+    throw new InkKitError('stale-document', 'The memo changed')
+}
+const editInProgressCodes = new Set(['stale-document', 'composition', 'operation-pending'])
+const longestWaitForEdits = 60000
+// InkKit cancels an output when the memo is edited.
+async function exported<T>(
+  expected: number,
+  output: (generation: number) => Promise<T>,
+): Promise<T> {
+  const deadline = Date.now() + longestWaitForEdits
+  for (;;) {
+    assertStillShown(expected)
+    try {
+      return await withStandIns(() => output(generation))
+    } catch (error) {
+      if (!(error instanceof InkKitError) || !editInProgressCodes.has(error.code)) throw error
+      if (Date.now() > deadline) throw error
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+}
+async function pictureForPDF(
+  reference: string,
+  scope: Pick<DocumentContext, 'documentId' | 'generation'>,
+): Promise<string | undefined> {
+  try {
+    const reply = await imageRequest('export', scope, { reference, forPDF: true })
+    if (!reply.bytesBase64 || !reply.mimeType) return undefined
+    const image = new Image()
+    image.src = `data:${reply.mimeType};base64,${reply.bytesBase64}`
+    await image.decode()
+    return image.src
+  } catch {
+    return undefined
+  }
+}
+async function withPictures(
+  output: PrintableDocument,
+  expected: number,
+): Promise<{ html: string; missingImages: string[] }> {
+  if (!output.html.includes(standInSource)) return { html: output.html, missingImages: [] }
+  const page = new DOMParser().parseFromString(output.html, 'text/html')
+  const pictures = new Map<string, string | undefined>()
   const missingImages: string[] = []
   for (const image of [...page.images]) {
-    if (image.src !== standInSource) continue
+    const reference = standsFor(image.src)
+    if (reference === undefined) continue
+    if (!pictures.has(reference)) {
+      pictures.set(reference, await pictureForPDF(reference, output))
+      assertStillShown(expected)
+    }
+    const source = pictures.get(reference)
+    if (source) {
+      image.src = source
+      continue
+    }
     missingImages.push(image.alt)
     const note = page.createElement('em')
     note.textContent = image.alt ? `[Picture left out: ${image.alt}]` : '[Picture left out]'
@@ -133,16 +203,11 @@ const images: ImageAdapter = {
     return { reference: reply.reference }
   },
   async exportImage(reference: string, context: DocumentContext): Promise<PortableImage> {
-    if (imageExport === 'none') return standIn
-    const optional = imageExport === 'optional'
-    try {
-      const reply = await imageRequest('export', context, { reference, forPDF: optional })
-      if (!reply.bytesBase64 || !reply.mimeType) throw new Error('Image bytes unavailable')
-      return { bytes: decode(reply.bytesBase64), mimeType: reply.mimeType }
-    } catch (error) {
-      if (optional) return standIn
-      throw error
-    }
+    starting?.(context.operationId)
+    if (standingIn.has(context.operationId)) return standIn(reference)
+    const reply = await imageRequest('export', context, { reference })
+    if (!reply.bytesBase64 || !reply.mimeType) throw new Error('Image bytes unavailable')
+    return { bytes: decode(reply.bytesBase64), mimeType: reply.mimeType }
   },
   contextMenu(reference, point) {
     post({ type: 'imageMenu', reference, x: point.clientX, y: point.clientY })
@@ -349,6 +414,7 @@ const facade = {
   load(text: string, nextGeneration: number, documentId = String(nextGeneration)) {
     editor.loadDocument({ text, generation: nextGeneration, documentId, format: 'md' })
     generation = nextGeneration
+    shownSince = nextGeneration
     scheduleCounts()
   },
   reload(text: string, nextGeneration: number, documentId = String(nextGeneration)) {
@@ -412,6 +478,7 @@ const facade = {
       return { ...snapshot, applied: false, sequence: changeSequence }
     editor.reloadDocument({ text, generation: nextGeneration, documentId, format: 'md' })
     generation = nextGeneration
+    if (documentId !== expectedDocumentId) shownSince = nextGeneration
     scheduleCounts()
     return { text, applied: true, generation: nextGeneration, documentId, sequence: changeSequence }
   },
@@ -426,8 +493,8 @@ const facade = {
   clipboard: () => editor.clipboardSnapshot('document', generation),
   async plainText(expected: number) {
     try {
-      const output = await exportingImages('none', () =>
-        editor.clipboardSnapshot('document', expected),
+      const output = await exported(expected, (current) =>
+        editor.clipboardSnapshot('document', current),
       )
       return { documentId: output.documentId, generation: output.generation, text: output.text }
     } catch (error) {
@@ -474,17 +541,17 @@ const facade = {
     }),
   undo: (expected: number) => command(() => editor.undo(expected)),
   redo: (expected: number) => command(() => editor.redo(expected)),
-  async printable(expected: number, leaveOutMissingImages = false) {
+  async printable(expected: number, forPDF = false) {
     try {
-      const output = await exportingImages(leaveOutMissingImages ? 'optional' : 'required', () =>
-        editor.printableSnapshot(expected),
-      )
+      const output = forPDF
+        ? await exported(expected, (current) => editor.printableSnapshot(current))
+        : await editor.printableSnapshot(expected)
       return {
         documentId: output.documentId,
         generation: output.generation,
         revision: output.revision,
         warnings: output.warnings,
-        ...describeMissingImages(output.html),
+        ...(forPDF ? await withPictures(output, expected) : { html: output.html }),
       }
     } catch (error) {
       return snapshotRejection(error)
