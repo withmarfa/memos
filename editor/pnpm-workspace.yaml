@@ -1,0 +1,3 @@
+# Our own packages are exempt from pnpm's one-day wait on new releases.
+minimumReleaseAgeExclude:
+  - '@withmarfa/*'

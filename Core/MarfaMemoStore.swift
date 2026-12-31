@@ -289,10 +289,6 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         counting = Task { [weak self] in
             for await _ in changes { await self?.countsChanged() }
         }
-        // The driver releases a write left on a spent key only after a drain of its own.
-        if hasServer, (try? await copy.queue.all())?.contains(where: Self.onSpentKey) == true {
-            Task { await driver.sendNow() }
-        }
         await restore()
     }
 
@@ -423,6 +419,8 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         if case .following = update.connection { keyRefused = false }
         if case .keyRefused = update.connection { keyRefused = true }
         if update.connection == .following, before.0 != .following {
+            // The driver drains here only for a write it would send. This drain also settles an answer that came as the
+            // app quit, and sends a write again whose permission was given since.
             if hasServer, let driver { Task { await driver.sendNow() } }
             if restoring { fillForPlace() }
         }
@@ -1539,7 +1537,7 @@ actor MarfaMemoStore: MemoStore, ImageStore {
         case .needsPermission: .needsPermission
         case .sourceUnclaimed: .sourceUnclaimed
         case .refused, .dead, .blocked: held(write, refusedItems: refusedItems)
-        // marfa-swift 0.0.154 names the write at the end of the chain, never one that itself waits on another.
+        // marfa-swift 0.0.191 names the write at the end of the chain, never one that itself waits on another.
         case .waitsOn(let id):
             if let root = writes[id], let rootStanding = standings[id] {
                 stuck(root, rootStanding, in: writes, standings: standings, refusedItems: refusedItems)
