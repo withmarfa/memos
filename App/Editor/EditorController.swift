@@ -317,23 +317,21 @@ final class EditorController: NSObject, Editing {
         return output
     }
 
-    func portableMarkdown() async throws -> String { try await snapshot() }
-
-    func plainText() async throws -> String {
-        let output = try await export("return await window.editor.plainText(expected)")
-        guard let text = output["text"] as? String else { throw MemoEditorError.invalidResponse }
-        return text
+    func portable() async throws -> PortableMemo {
+        let output = try await export("return window.editor.portable(expected)")
+        guard let markdown = output["markdown"] as? String, let text = output["text"] as? String else { throw MemoEditorError.invalidResponse }
+        return PortableMemo(markdown: markdown, text: text)
     }
 
     private func loadPrintable(into renderer: MemoPrintRenderer, forPDF: Bool) async throws -> (output: PDFExport, revision: Int) {
         let output = try await export("return await window.editor.printable(expected, forPDF)", arguments: ["forPDF": forPDF])
         guard let revision = output["revision"] as? Int, let html = output["html"] as? String else { throw MemoEditorError.invalidResponse }
         try await renderer.load(html)
-        let exported = PDFExport(
-            missingImages: output["missingImages"] as? [String] ?? [],
-            warnings: (output["warnings"] as? [[String: Any]] ?? []).compactMap { $0["message"] as? String }
-        )
-        return (exported, revision)
+        let warnings = output["warnings"] as? [[String: Any]] ?? []
+        let missing = warnings.filter { $0["code"] as? String == "image-unavailable" }
+        let others = warnings.filter { $0["code"] as? String != "image-unavailable" }
+        return (PDFExport(missingImages: missing.map { $0["description"] as? String ?? "" },
+                          warnings: others.compactMap { $0["message"] as? String }), revision)
     }
 
     private func export(_ script: String, arguments: [String: Any] = [:]) async throws -> [String: Any] {
@@ -347,8 +345,6 @@ final class EditorController: NSObject, Editing {
             guard let code = output["snapshotError"] as? String, retryableSnapshotCodes.contains(code) else { throw MemoEditorError.script(message) }
             throw MemoEditorError.snapshotRejected(code: code, message: message)
         }
-        // A later generation is the same memo reloaded or under a new ID; the page refuses any other memo.
-        guard let made = output["generation"] as? Int, made >= expectedGeneration else { throw MemoEditorError.invalidResponse }
         return output
     }
 
@@ -606,9 +602,10 @@ final class EditorController: NSObject, Editing {
               let capturedDocumentID = body["documentId"] as? String else { return }
         let forPDF = body["forPDF"] as? Bool == true
         func assertCurrent() throws {
+            // A PDF is finished after its memo has left the screen, and a reference names the picture's bytes.
+            if forPDF { return }
             if let failure { throw failure }
-            // A picture is named by its bytes, and the page itself drops a PDF whose memo has left the screen.
-            guard forPDF || (generation == expectedGeneration && documentID == capturedDocumentID) else { throw MemoEditorError.documentChanged }
+            guard generation == expectedGeneration, documentID == capturedDocumentID else { throw MemoEditorError.documentChanged }
         }
         var response: [String: String] = [:]
         do {

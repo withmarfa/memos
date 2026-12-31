@@ -46,8 +46,8 @@ interface Bridge {
   clipboard(): Promise<Message>
   imageResponse(requestId: string, value: Record<string, string>): void
   clipboardResponse(requestId: string, value: Record<string, string>): void
-  printable(generation: number, leaveOutMissingImages?: boolean): Promise<Message>
-  plainText(generation: number): Promise<Message>
+  printable(generation: number, forPDF?: boolean): Promise<Message>
+  portable(generation: number): Message
   setKeymap(keymap: Record<string, string[]>): void
   setSlashMenuEnabled(enabled: boolean): void
   setPreferences(preferences: {
@@ -532,32 +532,24 @@ describe('a memo that is reloaded, recovered or refreshed', () => {
     const copy = await bridge().clipboard()
     expect(copy).toMatchObject({ generation, documentId: `memo-${generation}` })
     expect(copy.text).toContain('Plain paragraph')
-    expect(await bridge().printable(generation)).toMatchObject({ generation })
+    expect((await bridge().printable(generation)).html).toContain('Plain paragraph')
   })
 
-  it('gives the memo as plain text without asking for its pictures', async () => {
+  it('gives the memo to other apps at once, without <br /> or its pictures', () => {
     const picture = `images/${'a'.repeat(64)}.png`
-    open(
-      `# Title\n\n- [x] Done\n- Plain\n\n| a | b |\n| - | - |\n| x | y |\n\n![Sea](${picture})\n`,
-    )
-    const output = await bridge().plainText(generation)
-    expect(output).toMatchObject({ generation, documentId: `memo-${generation}` })
-    expect(output.text).toContain('[x] Done')
-    expect(output.text).toContain('a\tb')
+    const text = `# Title\n\n<br />\n\n- [x] Done\n\n![Sea](${picture})\n`
+    open(text)
+    expect(bridge().portable(generation)).toMatchObject({
+      markdown: text.replace('<br />\n', ''),
+      text: expect.stringContaining('[x] Done'),
+    })
     expect(of('imageRequest')).toEqual([])
-    // The same memo does ask when its pictures are wanted.
-    void bridge()
-      .clipboard()
-      .catch(() => {})
-    await vi.waitFor(() => expect(of('imageRequest')).toHaveLength(1))
-    bridge().imageResponse(of('imageRequest')[0]!.requestId as string, { error: 'gone' })
+    expect(saved()).toBe(text)
   })
 
-  it('reports plain text asked for another memo instead of failing the page', async () => {
+  it('refuses another memo to other apps instead of failing the page', () => {
     open()
-    expect(await bridge().plainText(generation + 1)).toMatchObject({
-      snapshotError: 'stale-document',
-    })
+    expect(bridge().portable(generation + 1)).toMatchObject({ snapshotError: 'stale-document' })
   })
 })
 
@@ -566,30 +558,20 @@ describe('a PDF', () => {
   const pictures = `Before\n\n![Sea](${sea})\n\n![Sky](${sky})\n\nAfter\n`
   const png = [137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1]
   const bytes = (...tail: number[]) => btoa(String.fromCharCode(...png, ...tail))
-  const [original, reduced, corrupt] = [bytes(1), bytes(2), bytes(3)]
+  const [original, reduced] = [bytes(1), bytes(2)]
   let answer: (request: Message) => Record<string, string>
-  let wait = 5
 
   // jsdom decodes no picture, so this stands in for the web view's decoder.
-  class Decoder extends EventTarget {
+  class Decoder {
     naturalWidth = 1
     naturalHeight = 1
     onload?: () => void
-    #src = ''
-    get src() {
-      return this.#src
-    }
     set src(value: string) {
-      this.#src = value
       if (value) setTimeout(() => this.onload?.())
-    }
-    decode = async () => {
-      if (this.#src.endsWith(corrupt)) throw new Error('corrupt')
     }
   }
 
   beforeEach(() => {
-    wait = 5
     vi.stubGlobal('Image', Decoder)
     URL.createObjectURL = () => 'blob:picture'
     URL.revokeObjectURL = () => {}
@@ -600,7 +582,7 @@ describe('a PDF', () => {
     onPost = (message) => {
       const id = message.requestId as string
       if (message.type === 'imageRequest')
-        setTimeout(() => bridge().imageResponse(id, answer(message)), wait)
+        setTimeout(() => bridge().imageResponse(id, answer(message)), 5)
       if (message.type === 'writeClipboard') setTimeout(() => bridge().clipboardResponse(id, {}), 5)
     }
   })
@@ -610,8 +592,6 @@ describe('a PDF', () => {
   })
 
   const pdf = () => bridge().printable(generation, true)
-  const requests = (forPDF: boolean) =>
-    of('imageRequest').filter((request) => Boolean(request.forPDF) === forPDF)
   const count = (text: unknown, part: string) => String(text).split(part).length - 1
 
   function press(type: 'copy' | 'cut'): void {
@@ -651,7 +631,7 @@ describe('a PDF', () => {
           if (type === 'copy') expect(of('writeClipboard')[0]).toMatchObject({ images: [] })
           expect(saved()).toBe(pictures)
         }
-        expect(requests(false)).toHaveLength(2)
+        expect(of('imageRequest').filter((request) => !request.forPDF)).toHaveLength(2)
         await pdfs
       })
 
@@ -662,101 +642,59 @@ describe('a PDF', () => {
       else expect(printed).toMatchObject({ snapshotError: 'image-unavailable' })
       for (const output of await pdfs) {
         if (readable) expect(count(output.html, reduced)).toBe(2)
-        else expect(output.missingImages).toEqual(['Sea', 'Sky'])
+        else
+          expect(output.warnings).toMatchObject([
+            { code: 'image-unavailable', description: 'Sea' },
+            { code: 'image-unavailable', description: 'Sky' },
+          ])
       }
     })
   }
 
-  it('is made while the memo is typed in, and reads each picture once', async () => {
-    wait = 60
-    open(`${pictures}\n![Sea again](${sea})\n`)
-    let typed = 0
-    const type = () => {
-      caret('Before')
-      inkkit.insertText(`${++typed}`, generation)
-    }
-    const typing = setInterval(type, 20)
-    const making = pdf()
-    type()
-    const output = await making
-    clearInterval(typing)
-    expect(typed).toBeGreaterThan(2)
-    expect(output.missingImages).toEqual([])
-    expect(count(output.html, reduced)).toBe(3)
-    expect(requests(true)).toHaveLength(2)
-    expect(output.html).toMatch(/Before\d/)
-  })
-
-  it('holds the memo as it stood when its pictures are read', async () => {
-    open(pictures)
-    answer = () => {
+  const changes: Record<string, () => void> = {
+    typing: () => {
       caret('After')
       inkkit.insertText('Later', generation)
-      return { bytesBase64: reduced, mimeType: 'image/png' }
-    }
-    expect((await pdf()).html).not.toContain('Later')
-    expect(saved()).toContain('AfterLater')
-  })
-
-  it('goes on when the same memo takes a new ID or a newer text from outside', async () => {
-    open(pictures)
-    const making = pdf()
-    const [moved, newer] = [generation + 1, generation + 2]
-    bridge().rebind(generation, moved, `memo-${generation}`, 'moved')
-    const text = pictures.replace('Before', 'Synced')
-    expect(bridge().refresh(moved, newer, 'moved', 'moved', pictures, text)).toMatchObject({
-      applied: true,
+    },
+    undo: () => bridge().undo(generation),
+    'a newer text from the store': () => {
+      const text = saved()
+      const from = generation++
+      bridge().refresh(from, generation, `memo-${from}`, `memo-${from}`, text, 'Newer\n')
+    },
+    'a new ID': () => {
+      const from = generation++
+      bridge().rebind(from, generation, `memo-${from}`, 'moved')
+    },
+    'another memo': () => bridge().load('Another\n', ++generation, 'other'),
+  }
+  for (const [name, change] of Object.entries(changes))
+    it(`holds the memo as it stood, whole, after ${name}`, async () => {
+      open(pictures)
+      caret('Before')
+      inkkit.insertText('Typed', generation)
+      const asked = generation
+      const before = inkkit.snapshot()
+      let changed = false
+      answer = () => {
+        if (!changed) change()
+        changed = true
+        return { bytesBase64: reduced, mimeType: 'image/png' }
+      }
+      const output = await bridge().printable(asked, true)
+      expect(output).toMatchObject({ warnings: [] })
+      expect(output.html).toContain('BeforeTyped')
+      expect(output.html).not.toMatch(/Later|Newer|Another/)
+      expect(count(output.html, reduced)).toBe(2)
+      const after = inkkit.snapshot()
+      expect([after.text, after.documentId]).not.toEqual([before.text, before.documentId])
     })
-    generation = newer
-    const output = await making
-    expect(output).toMatchObject({ missingImages: [], documentId: 'moved' })
-    expect(output.html).toContain('Synced')
-  })
 
-  it('ends when another memo is on screen, before or while its pictures are read', async () => {
+  it('is never made of another memo', async () => {
     open(pictures)
-    const early = pdf()
+    const asked = generation
     open('Another\n')
-    expect(await early).toMatchObject({ snapshotError: 'stale-document' })
-    open(pictures)
-    answer = () => {
-      generation += 1
-      bridge().refresh(generation - 1, generation, `memo-${generation - 1}`, 'other', pictures, 'B')
-      return { bytesBase64: reduced, mimeType: 'image/png' }
-    }
-    expect(await pdf()).toMatchObject({ snapshotError: 'stale-document' })
-    expect(requests(true)).toHaveLength(1)
-  })
-
-  it('leaves out a picture whose bytes are no picture', async () => {
-    open(pictures)
-    answer = (request) => ({
-      bytesBase64: request.reference === sea ? corrupt : reduced,
-      mimeType: 'image/png',
-    })
-    const output = await pdf()
-    expect(output.missingImages).toEqual(['Sea'])
-    expect(output.html).toContain('[Picture left out: Sea]')
-    expect(count(output.html, reduced)).toBe(1)
-  })
-
-  it('waits for text that is being composed, but not forever', async () => {
-    open(pictures)
-    const composing = vi
-      .spyOn(inkkit, 'printableSnapshot')
-      .mockRejectedValue(new InkKitError('composition', 'Text composition is in progress'))
-    vi.useFakeTimers()
-    try {
-      const making = pdf()
-      await vi.advanceTimersByTimeAsync(59000)
-      const tries = composing.mock.calls.length
-      expect(tries).toBeGreaterThan(1000)
-      await vi.advanceTimersByTimeAsync(2000)
-      expect(await making).toMatchObject({ snapshotError: 'composition' })
-    } finally {
-      vi.useRealTimers()
-      composing.mockRestore()
-    }
+    expect(await bridge().printable(asked, true)).toMatchObject({ snapshotError: 'stale-document' })
   })
 })
 

@@ -38,12 +38,12 @@ import Testing
         var words: [String] { errors.map { [($0 as? LocalizedError)?.errorDescription, ($0 as? LocalizedError)?.recoverySuggestion].compactMap(\.self).joined(separator: ". ") } }
     }
 
-    private func open(_ markdown: String, images: (any ImageStore)? = nil) async -> Fixture {
+    private func open(_ markdown: String, images: (any ImageStore)? = nil, copyText: @escaping @MainActor (String) -> Void = { _ in }) async -> Fixture {
         let images = images ?? self.images
         let store = ChangeableStore([Memo(id: UUID(), markdown: markdown, favorite: false, createdAt: .now, updatedAt: .now)])
         let editor = FakeEditor()
         let alerts = Alerts()
-        let model = AppModel(store: store, images: images, defaults: defaults, editor: editor, presentError: { alerts.errors.append($0) })
+        let model = AppModel(store: store, images: images, defaults: defaults, editor: editor, presentError: { alerts.errors.append($0) }, copyText: copyText)
         await model.start()
         return Fixture(model: model, store: store, editor: editor, alerts: alerts)
     }
@@ -64,6 +64,25 @@ import Testing
         #expect(try String(contentsOf: url, encoding: .utf8) == "# Plan\n\nNot saved yet\n")
         #expect(memo.alerts.errors.isEmpty)
         #expect(memo.editor.focusCount == 1)
+    }
+
+    @Test func blankLinesLeaveAsEmptyLinesAndTheSavedMemoKeepsItsOwn() async throws {
+        defer { finish() }
+        let saved = "One\n\n<br />\n\nTwo\n", left = "One\n\n\nTwo\n"
+        var copied: [String] = []
+        let memo = await open(saved, copyText: { copied.append($0) })
+        let url = folder.appending(path: "One.md")
+        memo.model.chooseExport = { _ in ExportChoice(url: url, format: .markdown) }
+        await memo.model.export()
+        #expect(try String(contentsOf: url, encoding: .utf8) == left)
+        let shared = try #require(try await memo.model.fileToShare())
+        defer { discard(shared.deletingLastPathComponent()) }
+        #expect(try String(contentsOf: shared, encoding: .utf8) == left)
+        await memo.model.copyAsMarkdown()
+        #expect(copied == [left])
+        await memo.model.flush()
+        #expect(await memo.store.list(matching: nil).map(\.markdown) == [saved])
+        #expect(memo.alerts.words.isEmpty)
     }
 
     @Test func markdownWithPicturesIsAFolderHoldingEachPictureOnce() async throws {
@@ -188,6 +207,7 @@ import Testing
     func anotherMemoOpenedBehindThePanelIsNeverMixedIn(format: ExportFormat) async throws {
         defer { finish() }
         let memo = await open("First\n")
+        memo.editor.plainTextOutput = "First"
         let other = await memo.store.create(markdown: "Second\n")
         let url = folder.appending(path: "out")
         memo.model.chooseExport = { _ in
@@ -196,7 +216,7 @@ import Testing
         }
         await memo.model.export()
         #expect(memo.model.current?.id == other.id)
-        if format == .markdown {
+        if format != .pdf {
             #expect(try String(contentsOf: url, encoding: .utf8) == "First\n")
         } else {
             #expect(!FileManager.default.fileExists(atPath: url.path))
@@ -265,7 +285,6 @@ import Testing
 
     private func beginExport(_ format: ExportFormat, to url: URL, gate: Gate, failing: Bool = false) async throws -> (memo: Fixture, export: Task<Void, Never>) {
         let memo = await open("Trip\n\n![](\(try await picture(1).path))\n", images: GatedImages(store: images, gate: gate))
-        memo.editor.plainTextOutput = "Trip"
         memo.editor.duringExport = {
             await gate.pass()
             if failing { throw MemoEditorError.unavailable }
@@ -276,7 +295,8 @@ import Testing
         return (memo, export)
     }
 
-    @Test(arguments: ExportFormat.allCases)
+    // Plain text is written in one step, which leaves Quit nothing to wait for.
+    @Test(arguments: [ExportFormat.pdf, .markdown])
     func quitWaitsForAnExportUnderWay(format: ExportFormat) async throws {
         defer { finish() }
         let gate = Gate()
@@ -299,7 +319,7 @@ import Testing
         await export.value
     }
 
-    @Test(arguments: ExportFormat.allCases)
+    @Test(arguments: [ExportFormat.pdf, .markdown])
     func anExportThatFailsWhileQuittingSaysWhyAndKeepsTheAppOpen(format: ExportFormat) async throws {
         defer { finish() }
         let gate = Gate()

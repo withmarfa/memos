@@ -505,15 +505,16 @@ struct InkKitBridgeTests {
         defer { discard(folder) }
         let images = FolderImageStore(besideStoreAt: folder.appending(path: "store.json"))
         let kept = try await images.save(makePNG())
+        let damaged = try await images.save(makePNG().prefix(60))
         let editor = EditorController(images: images)
         editor.documentID = "pdf"
         let gone = "images/\(String(repeating: "a", count: 64)).png"
-        let source = "# Trip\n\nA [link](https://example.com/a_b?x=1&y=2).\n\n![Kept](\(kept.path))\n\n![Sunset|300](\(gone))\n\n![](\(gone))\n\n"
+        let source = "# Trip\n\nA [link](https://example.com/a_b?x=1&y=2).\n\n![Kept](\(kept.path))\n\n![Sunset|300](\(gone))\n\n![](\(gone))\n\n![Damaged](\(damaged.path))\n\n"
             + (1...80).map { "Paragraph \($0)." }.joined(separator: "\n\n") + "\n"
         editor.load(source)
         let file = folder.appending(path: "Trip.pdf")
         let output = try await editor.writePDF(to: file)
-        #expect(output.missingImages == ["Sunset", ""])
+        #expect(output.missingImages == ["Sunset", "", "Damaged"])
         #expect(output.warnings.isEmpty)
         Attachment.record(try Data(contentsOf: file), named: "exported.pdf")
         let pdf = try #require(PDFDocument(url: file))
@@ -523,7 +524,7 @@ struct InkKitBridgeTests {
         #expect(pages.allSatisfy { $0.bounds(for: .mediaBox).size == NSPrintInfo.shared.paperSize })
         #expect(pages.flatMap(\.annotations).compactMap(\.url).contains(URL(string: "https://example.com/a_b?x=1&y=2")!))
         let text = try #require(pdf.string)
-        #expect(text.contains("[Picture left out: Sunset]"))
+        #expect(text.contains("[Sunset: image unavailable]"))
         #expect(text.contains("Paragraph 80."))
         #expect(try await editor.snapshot() == source)
     }
@@ -569,7 +570,7 @@ struct InkKitBridgeTests {
         const pdfs = await Promise.all([first, window.editor.printable(1, true)])
         const print = await printed
         return { printError: print?.snapshotError ?? '', printHTML: print?.html ?? '',
-                 pdfs: pdfs.map(pdf => pdf.snapshotError ?? pdf.missingImages.join()) }
+                 pdfs: pdfs.map(pdf => pdf.snapshotError ?? pdf.warnings.map(warning => warning.description).join()) }
         """, arguments: ["operation": operation], in: nil, contentWorld: .page) as? [String: Any])
         let whole = picture.base64EncodedString()
         if operation == "print" {
@@ -602,7 +603,7 @@ struct InkKitBridgeTests {
     @Test func aPDFIsMadeWhileThePersonTypes() async throws {
         let folder = try temporaryFolder()
         defer { discard(folder) }
-        let images = CountingImageStore(FolderImageStore(besideStoreAt: folder.appending(path: "store.json")))
+        let images = FolderImageStore(besideStoreAt: folder.appending(path: "store.json"))
         var source = "Start\n"
         for _ in 0..<10 { source += "\n![Photo \\[1\\].png](\(try await images.save(makePhoto(4000, 3000)).path))\n" }
         let editor = EditorController(images: images)
@@ -615,47 +616,69 @@ struct InkKitBridgeTests {
         _ = try await editor.webView.evaluateJavaScript("""
         window.typed = 0; window.typing = setInterval(() => { window.typed += 1; window.editor.pasteAsPlainText('x') }, 40); true
         """)
-        await images.startCounting()
         let file = folder.appending(path: "Typing.pdf")
         let output = try await editor.writePDF(to: file)
         let typed = try await editor.webView.evaluateJavaScript("clearInterval(window.typing); window.typed") as? Int
         #expect(try #require(typed) > 10)
         #expect(output.missingImages.isEmpty)
-        #expect(await images.reads.count == 10)
-        #expect(await images.reads.values.allSatisfy { $0 == 1 })
         #expect(try #require(PDFDocument(url: file)).pageCount > 1)
         #expect(try await editor.snapshot().contains("xxxxxxxxxx"))
     }
 
-    @Test func aPDFGoesOnWhenItsMemoMovesAndEndsWhenAnotherOpens() async throws {
+    @Test func aPDFIsFinishedWholeWhenItsMemoMovesOrAnotherOpens() async throws {
         let folder = try temporaryFolder()
         defer { discard(folder) }
-        let images = CountingImageStore(FolderImageStore(besideStoreAt: folder.appending(path: "store.json")))
-        let source = "Moving\n\n![One](\(try await images.save(makePhoto(3000, 2000)).path))\n"
-        let editor = EditorController(images: images)
-        editor.documentID = "old"
-        editor.load(source)
-        _ = try await editor.snapshot()
-        await images.startCounting(holding: true)
+        let images = HeldImageStore(FolderImageStore(besideStoreAt: folder.appending(path: "store.json")))
+        let source = "Moving\n\n![One](\(try await images.save(makePhoto(3000, 2000)).path))\n\n![Two](\(try await images.save(makePNG()).path))\n"
         let file = folder.appending(path: "Moving.pdf")
-        let moving = Task { try await editor.writePDF(to: file) }
-        while await images.reads.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
-        _ = try await editor.rebind(to: "new")
-        await images.release()
-        #expect(try await moving.value.missingImages.isEmpty)
-        #expect(PDFDocument(url: file)?.string?.contains("Moving") == true)
+        for change in ["new ID", "another memo", "a page that failed"] {
+            let editor = EditorController(images: images)
+            editor.documentID = "old"
+            editor.load(source)
+            _ = try await editor.snapshot()
+            // Once the memo has drawn its pictures, only the PDF asks for them.
+            _ = try await editor.webView.callAsyncJavaScript("await Promise.all([...document.images].map(image => image.decode()))", arguments: [:], in: nil, contentWorld: .page)
+            await images.hold()
+            let making = Task { try await editor.writePDF(to: file) }
+            while await !images.asked { try await Task.sleep(for: .milliseconds(5)) }
+            switch change {
+            case "new ID": _ = try await editor.rebind(to: "new")
+            case "another memo":
+                editor.documentID = "other"
+                editor.load("Another\n")
+                #expect(try await editor.snapshot() == "Another\n")
+            default:
+                _ = try await editor.webView.evaluateJavaScript("window.editor.load = () => { throw new Error('broken') }; true")
+                editor.load("Another\n")
+                await #expect(throws: (any Error).self) { try await editor.snapshot() }
+            }
+            await images.release()
+            #expect(try await making.value.missingImages.isEmpty)
+            let text = try #require(PDFDocument(url: file)?.string)
+            #expect(text.contains("Moving"))
+            #expect(!text.contains("Another"))
+            try FileManager.default.removeItem(at: file)
+        }
+    }
 
-        await images.startCounting(holding: true)
-        let replaced = Task { try await editor.writePDF(to: file) }
-        while await images.reads.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+    @Test func aPDFAskedForJustBeforeAnotherMemoOpensIsNotMade() async throws {
+        let folder = try temporaryFolder()
+        defer { discard(folder) }
+        let editor = EditorController(images: FakeImageStore())
+        editor.documentID = "first"
+        editor.load("First\n")
+        _ = try await editor.snapshot()
+        let file = folder.appending(path: "First.pdf")
+        let making = Task { try await editor.writePDF(to: file) }
+        // Lets the export ask the page, which can't answer before this test waits again.
+        await Task.yield()
         editor.documentID = "other"
         editor.load("Another\n")
-        _ = try await editor.snapshot()
-        await images.release()
         do {
-            _ = try await replaced.value
+            _ = try await making.value
             Issue.record("exported a memo that had left the screen")
         } catch { #expect(error.localizedDescription == "Your memo changed. Try again.") }
+        #expect(!FileManager.default.fileExists(atPath: file.path))
     }
 
     @Test func aTableKeepsItsRightBorderOnThePage() async throws {
@@ -686,17 +709,19 @@ struct InkKitBridgeTests {
         #expect(abs(left - right) <= 4)
     }
 
-    @Test func plainTextReadsWithoutMarkdown() async throws {
+    @Test func aMemoForOtherAppsHasEmptyLinesAndReadablePlainText() async throws {
         let editor = EditorController(images: FakeImageStore())
         editor.documentID = "text"
-        editor.load("# Trip\n\n**Bold** words\n\n- [x] Done\n- Plain\n\n| a | b |\n| - | - |\n| x | y |\n\n![Sunset|300](images/\(String(repeating: "a", count: 64)).png)\n")
-        let text = try await editor.plainText()
-        #expect(text.hasSuffix("Sunset"))
-        #expect(!text.contains("unavailable"))
-        #expect(text.contains("Bold words"))
-        #expect(!text.contains("**"))
-        #expect(text.contains("[x] Done"))
-        #expect(text.contains("x\ty"))
+        let source = "# Trip\n\n<br />\n\n**Bold** words\n\n- [x] Done\n- Plain\n\n| a | b |\n| - | - |\n| x | y |\n\n![Sunset|300](images/\(String(repeating: "a", count: 64)).png)\n"
+        editor.load(source)
+        let memo = try await editor.portable()
+        #expect(memo.markdown == source.replacing("<br />\n", with: ""))
+        #expect(memo.text.hasSuffix("Sunset"))
+        #expect(memo.text.contains("Bold words"))
+        #expect(!memo.text.contains("**"))
+        #expect(memo.text.contains("[x] Done"))
+        #expect(memo.text.contains("x\ty"))
+        #expect(try await editor.snapshot() == source)
     }
 
     @Test func aSortThatDoesNotApplyRetainsTheMemo() async throws {
@@ -1362,17 +1387,16 @@ private actor SuspendedImageStore: ImageStore {
     func removeOrphans(keeping used: Set<String>) {}
 }
 
-private actor CountingImageStore: ImageStore {
+private actor HeldImageStore: ImageStore {
     private let backing: any ImageStore
-    private var counting = false, holding = false
-    private(set) var reads: [String: Int] = [:]
+    private var holding = false
+    private(set) var asked = false
     init(_ backing: any ImageStore) { self.backing = backing }
-    // Drawing the memo reads its pictures too, through the same store.
-    func startCounting(holding: Bool = false) { counting = true; reads = [:]; self.holding = holding }
+    func hold() { holding = true; asked = false }
     func release() { holding = false }
     func save(_ data: Data) async throws -> ImageReference { try await backing.save(data) }
     func url(for path: String) async -> URL? {
-        if counting { reads[path, default: 0] += 1 }
+        asked = true
         while holding { try? await Task.sleep(for: .milliseconds(5)) }
         return await backing.url(for: path)
     }

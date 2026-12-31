@@ -702,15 +702,15 @@ final class AppModel {
 
     func copyAsMarkdown() async {
         guard current != nil else { return }
-        do { copyText(try await markdownForOtherApps().text) } catch { report(error) }
+        do { copyText(try await memoForOtherApps().memo.markdown) } catch { report(error) }
     }
 
     // Read from the page and not the last save, so a memo the store refuses can still leave.
-    private func markdownForOtherApps() async throws -> (id: Memo.ID, text: String) {
+    private func memoForOtherApps() async throws -> (id: Memo.ID, memo: PortableMemo) {
         guard let id = current?.id else { throw MemoEditorError.notReady }
-        let text = try await editor.portableMarkdown()
+        let memo = try await editor.portable()
         guard current?.id == id else { throw MemoEditorError.documentChanged }
-        return (id, text)
+        return (id, memo)
     }
 
     func export() async {
@@ -723,18 +723,18 @@ final class AppModel {
         }
         showWindowIfHidden()
         do {
-            let (id, markdown) = try await markdownForOtherApps()
+            let (id, memo) = try await memoForOtherApps()
             exportedID = id
-            let title = Memo.title(for: markdown)
+            let title = Memo.title(for: memo.markdown)
             let format = defaults.string(forKey: Self.exportFormatKey).flatMap(ExportFormat.init(rawValue:)) ?? .pdf
-            let request = ExportRequest(title: title, hasPictures: !ImageReference.references(in: markdown).isEmpty, format: format)
+            let request = ExportRequest(title: title, hasPictures: !ImageReference.references(in: memo.markdown).isEmpty, format: format)
             // Sheets and pickers are ordinary windows: only an active app gets their keyboard.
             NSApp.activate()
             guard let choice = await chooseExport(request) else { return }
             defaults.set(choice.format.rawValue, forKey: Self.exportFormatKey)
             exportStage = .writing(title: title)
             do {
-                try await write(markdown, to: choice)
+                try await write(memo, to: choice)
             } catch {
                 stage = .failed
                 throw ExportFailure(title: title, cause: error, destination: choice.url)
@@ -747,12 +747,11 @@ final class AppModel {
         return await ExportPanel(request).choose(in: window)
     }
 
-    private func write(_ markdown: String, to choice: ExportChoice) async throws {
-        // The Markdown was read before the panel opened. The other formats are read from the page, which must
-        // still hold that memo.
-        guard choice.format == .markdown || current?.id == exportedID else { throw ExportError.anotherMemoOpened }
+    private func write(_ memo: PortableMemo, to choice: ExportChoice) async throws {
         switch choice.format {
         case .pdf:
+            // Made from the page now, and not from what was read before the panel opened.
+            guard current?.id == exportedID else { throw ExportError.anotherMemoOpened }
             let made = FileManager.default.temporaryDirectory.appending(path: "Export-\(UUID().uuidString).pdf")
             defer { try? FileManager.default.removeItem(at: made) }
             let output = try await editor.writePDF(to: made)
@@ -760,9 +759,9 @@ final class AppModel {
             if !output.warnings.isEmpty { report(EditorWarning(message: output.warnings.joined(separator: "\n"))) }
             reportLeftOut(output.missingImages)
         case .markdown:
-            reportLeftOut(try await writeMarkdown(markdown, to: choice.url))
+            reportLeftOut(try await writeMarkdown(memo.markdown, to: choice.url))
         case .plainText:
-            var text = try await editor.plainText()
+            var text = memo.text
             while text.last?.isNewline == true { text.removeLast() }
             try Data((text + "\n").utf8).write(to: choice.url, options: .atomic)
         }
@@ -812,7 +811,7 @@ final class AppModel {
     }
 
     func fileToShare() async throws -> URL? {
-        let (_, markdown) = try await markdownForOtherApps()
+        let markdown = try await memoForOtherApps().memo.markdown
         let title = Memo.title(for: markdown)
         do {
             // Its own folder, so the file carries the title as its name.
