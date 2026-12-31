@@ -136,7 +136,7 @@ const images: ImageAdapter = {
     if (imageExport === 'none') return standIn
     const optional = imageExport === 'optional'
     try {
-      const reply = await imageRequest('export', context, { reference })
+      const reply = await imageRequest('export', context, { reference, forPDF: optional })
       if (!reply.bytesBase64 || !reply.mimeType) throw new Error('Image bytes unavailable')
       return { bytes: decode(reply.bytesBase64), mimeType: reply.mimeType }
     } catch (error) {

@@ -47,8 +47,17 @@ protocol Editing: AnyObject {
     func redo()
     func replace(_ search: String, with replacement: String, all: Bool)
     func printDocument() async throws
+    // The Markdown another app reads. Every way out of Memos takes it from here.
+    func portableMarkdown() async throws -> String
+    func plainText() async throws -> String
+    func writePDF(to url: URL) async throws -> PDFExport
 
     var contentView: NSView { get }
+}
+
+struct PDFExport {
+    var missingImages: [String] = []
+    var warnings: [String] = []
 }
 
 struct EditorPreferences: Codable, Equatable {

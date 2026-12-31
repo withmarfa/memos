@@ -52,11 +52,20 @@ struct ImageReference: Hashable, Sendable {
         return true
     }
 
-    // nonisolated(unsafe): Regex is not Sendable, but this one never changes after it is built.
-    nonisolated(unsafe) private static let inMarkdown = /!\[[^\]]*\]\(\s*<?([^)>\s]+)>?[^)]*\)/
+    // nonisolated(unsafe): Regex is not Sendable, but these never change after they are built.
+    nonisolated(unsafe) private static let inMarkdown = /!\[([^\]]*)\]\(\s*<?([^)>\s]+)>?[^)]*\)/
+    // A width rides in the alt text, as in `Sunset|300`.
+    nonisolated(unsafe) private static let width = /\|\d{1,5}$/
 
-    static func references(in markdown: String) -> Set<String> {
-        Set(markdown.matches(of: inMarkdown).map { String($0.1) }.filter(isOurs))
+    static func references(in markdown: String) -> Set<String> { Set(pictures(in: markdown).map(\.path)) }
+
+    static func pictures(in markdown: String) -> [ImageReference] {
+        var seen: Set<String> = []
+        return markdown.matches(of: inMarkdown).compactMap { match in
+            let path = String(match.2)
+            guard isOurs(path), seen.insert(path).inserted else { return nil }
+            return ImageReference(path: path, alt: String(match.1).replacing(width, with: ""))
+        }
     }
 }
 

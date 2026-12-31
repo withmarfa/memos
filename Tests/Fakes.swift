@@ -114,6 +114,19 @@ final class FakeEditor: Editing {
     func redo() {}
     func replace(_ search: String, with replacement: String, all: Bool) {}
     func printDocument() async throws {}
+    func portableMarkdown() async throws -> String { try await snapshot() }
+    var plainTextOutput = ""
+    var pdfOutput = PDFExport()
+    var duringExport: (() -> Void)?
+    func plainText() async throws -> String {
+        duringExport?()
+        return plainTextOutput
+    }
+    func writePDF(to url: URL) async throws -> PDFExport {
+        duringExport?()
+        try Data("%PDF \(text)".utf8).write(to: url)
+        return pdfOutput
+    }
     func pasteAsPlainText(_ value: String) { type(text + value) }
 }
 

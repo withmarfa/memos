@@ -500,6 +500,47 @@ struct InkKitBridgeTests {
         #expect(try await editor.snapshot() == source)
     }
 
+    @Test func anExportedPDFKeepsLinksAndPagesAndNamesAMissingPicture() async throws {
+        let folder = try temporaryFolder()
+        defer { discard(folder) }
+        let images = FolderImageStore(besideStoreAt: folder.appending(path: "store.json"))
+        let kept = try await images.save(makePNG())
+        let editor = EditorController(images: images)
+        editor.documentID = "pdf"
+        let gone = "images/\(String(repeating: "a", count: 64)).png"
+        let source = "# Trip\n\nA [link](https://example.com/a_b?x=1&y=2).\n\n![Kept](\(kept.path))\n\n![Sunset|300](\(gone))\n\n![](\(gone))\n\n"
+            + (1...80).map { "Paragraph \($0)." }.joined(separator: "\n\n") + "\n"
+        editor.load(source)
+        let file = folder.appending(path: "Trip.pdf")
+        let output = try await editor.writePDF(to: file)
+        #expect(output.missingImages == ["Sunset", ""])
+        #expect(output.warnings.isEmpty)
+        Attachment.record(try Data(contentsOf: file), named: "exported.pdf")
+        let pdf = try #require(PDFDocument(url: file))
+        let pages = (0..<pdf.pageCount).compactMap(pdf.page)
+        #expect(pages.count > 1)
+        #expect(pages.allSatisfy { !($0.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
+        #expect(pages.allSatisfy { $0.bounds(for: .mediaBox).size == NSPrintInfo.shared.paperSize })
+        #expect(pages.flatMap(\.annotations).compactMap(\.url).contains(URL(string: "https://example.com/a_b?x=1&y=2")!))
+        let text = try #require(pdf.string)
+        #expect(text.contains("[Picture left out: Sunset]"))
+        #expect(text.contains("Paragraph 80."))
+        #expect(try await editor.snapshot() == source)
+    }
+
+    @Test func plainTextReadsWithoutMarkdown() async throws {
+        let editor = EditorController(images: FakeImageStore())
+        editor.documentID = "text"
+        editor.load("# Trip\n\n**Bold** words\n\n- [x] Done\n- Plain\n\n| a | b |\n| - | - |\n| x | y |\n\n![Sunset|300](images/\(String(repeating: "a", count: 64)).png)\n")
+        let text = try await editor.plainText()
+        #expect(text.hasSuffix("Sunset"))
+        #expect(!text.contains("unavailable"))
+        #expect(text.contains("Bold words"))
+        #expect(!text.contains("**"))
+        #expect(text.contains("[x] Done"))
+        #expect(text.contains("x\ty"))
+    }
+
     @Test func aSortThatDoesNotApplyRetainsTheMemo() async throws {
         let editor = EditorController(images: FakeImageStore())
         editor.documentID = "table"

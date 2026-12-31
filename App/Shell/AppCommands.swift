@@ -32,8 +32,8 @@ struct AppCommands: Commands {
         }
         CommandGroup(after: .saveItem) {
             Divider()
-            item(.saveAs)
-            Button("Share…") { Task { await model.share() } }
+            item(.export).disabled(model.current == nil)
+            Button("Share…") { Task { await model.share() } }.disabled(model.current == nil)
         }
         CommandGroup(replacing: .undoRedo) {
             Button("Undo") { if editorOwnsHistory { model.editor.undo() } else { NSApp.keyWindow?.firstResponder?.undoManager?.undo() } }.keyboardShortcut("z").disabled(!canUndo)

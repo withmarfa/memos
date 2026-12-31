@@ -27,14 +27,16 @@ struct Memo: Identifiable, Codable, Equatable, Sendable {
         return joined.hasSuffix("\n") ? joined : joined + "\n"
     }
 
-    static func fileName(for title: String) -> String {
+    static func fileName(for title: String) -> String { fileStem(for: title) + ".md" }
+
+    static func fileStem(for title: String) -> String {
         var name = title.replacing(/[\/:]/, with: "-").trimmingCharacters(in: .whitespaces)
         // 80 characters reads as a name; the byte bound keeps a run of emoji inside the file system's 255.
         if name.count > 80 { name = String(name.prefix(80)) }
         while name.utf8.count > 200 { name.removeLast() }
         name = name.trimmingCharacters(in: .whitespaces)
         if name.isEmpty || name.first == "." { name = untitled }
-        return name + ".md"
+        return name
     }
 
     static func abbreviated(_ title: String, to limit: Int) -> String {
