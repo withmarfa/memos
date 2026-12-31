@@ -38,7 +38,8 @@ import Testing
         var words: [String] { errors.map { [($0 as? LocalizedError)?.errorDescription, ($0 as? LocalizedError)?.recoverySuggestion].compactMap(\.self).joined(separator: ". ") } }
     }
 
-    private func open(_ markdown: String) async -> Fixture {
+    private func open(_ markdown: String, images: (any ImageStore)? = nil) async -> Fixture {
+        let images = images ?? self.images
         let store = ChangeableStore([Memo(id: UUID(), markdown: markdown, favorite: false, createdAt: .now, updatedAt: .now)])
         let editor = FakeEditor()
         let alerts = Alerts()
@@ -236,6 +237,116 @@ import Testing
         #expect(memo.model.current?.id != id)
         #expect(memo.alerts.words.isEmpty)
         #expect(try String(contentsOf: url, encoding: .utf8) == "%PDF First, edited\n")
+    }
+
+    // Holds whatever waits on it until the test opens it.
+    @MainActor
+    private final class Gate {
+        private(set) var reached = false
+        private var isOpen = false
+        func open() { isOpen = true }
+        func pass() async {
+            reached = true
+            while !isOpen { try? await Task.sleep(for: .milliseconds(5)) }
+        }
+        func wait() async { while !reached { try? await Task.sleep(for: .milliseconds(5)) } }
+    }
+
+    private struct GatedImages: ImageStore {
+        let store: FolderImageStore
+        let gate: Gate
+        func save(_ data: Data) async throws -> ImageReference { try await store.save(data) }
+        func url(for path: String) async -> URL? {
+            await gate.pass()
+            return await store.url(for: path)
+        }
+        func removeOrphans(keeping used: Set<String>) async {}
+    }
+
+    private func beginExport(_ format: ExportFormat, to url: URL, gate: Gate, failing: Bool = false) async throws -> (memo: Fixture, export: Task<Void, Never>) {
+        let memo = await open("Trip\n\n![](\(try await picture(1).path))\n", images: GatedImages(store: images, gate: gate))
+        memo.editor.plainTextOutput = "Trip"
+        memo.editor.duringExport = {
+            await gate.pass()
+            if failing { throw MemoEditorError.unavailable }
+        }
+        memo.model.chooseExport = { _ in ExportChoice(url: url, format: format) }
+        let export = Task { await memo.model.export() }
+        await gate.wait()
+        return (memo, export)
+    }
+
+    @Test(arguments: ExportFormat.allCases)
+    func quitWaitsForAnExportUnderWay(format: ExportFormat) async throws {
+        defer { finish() }
+        let gate = Gate()
+        let url = folder.appending(path: "Trip")
+        let (memo, export) = try await beginExport(format, to: url, gate: gate)
+        memo.editor.type("Trip, edited\n")
+        var answer: Bool?
+        let quit = Task { answer = await memo.model.readyToQuit() }
+        while await memo.store.list(matching: nil).first?.markdown != "Trip, edited\n" { try await Task.sleep(for: .milliseconds(5)) }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(answer == nil)
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+        memo.editor.type("Trip, edited while quitting\n")
+        gate.open()
+        await quit.value
+        #expect(answer == true)
+        #expect(FileManager.default.fileExists(atPath: url.path))
+        #expect(await memo.store.list(matching: nil).first?.markdown == "Trip, edited while quitting\n")
+        #expect(memo.alerts.words.isEmpty)
+        await export.value
+    }
+
+    @Test(arguments: ExportFormat.allCases)
+    func anExportThatFailsWhileQuittingSaysWhyAndKeepsTheAppOpen(format: ExportFormat) async throws {
+        defer { finish() }
+        let gate = Gate()
+        let (memo, export) = try await beginExport(format, to: folder.appending(path: "Ejected/Trip"), gate: gate)
+        let quit = Task { await memo.model.readyToQuit() }
+        try await Task.sleep(for: .milliseconds(100))
+        gate.open()
+        #expect(await quit.value == false)
+        #expect(memo.alerts.words == ["“Trip” wasn’t exported. “Ejected” isn’t available anymore. Choose another place."])
+        await export.value
+        #expect(await memo.model.readyToQuit())
+    }
+
+    @Test func quitGivesUpOnAnExportThatNeverEndsAndSaysSo() async throws {
+        defer { finish() }
+        let gate = Gate()
+        let (memo, export) = try await beginExport(.pdf, to: folder.appending(path: "Trip.pdf"), gate: gate)
+        memo.model.exportPatience = .milliseconds(100)
+        #expect(await memo.model.readyToQuit() == false)
+        #expect(memo.alerts.words == ["“Trip” is still being exported. Memos stays open so that the export can finish. To quit without it, quit again."])
+        #expect(await memo.model.readyToQuit())
+        #expect(memo.alerts.errors.count == 1)
+        gate.open()
+        await export.value
+        #expect(FileManager.default.fileExists(atPath: folder.appending(path: "Trip.pdf").path))
+    }
+
+    @Test func quitDoesNotWaitForAPanelNobodyAnswered() async throws {
+        defer { finish() }
+        let memo = await open("Trip\n")
+        var answer: Bool?
+        memo.model.chooseExport = { _ in
+            answer = await memo.model.readyToQuit()
+            return nil
+        }
+        await memo.model.export()
+        #expect(answer == true)
+    }
+
+    @Test func quitIsRefusedAtOnceWhenTheMemoCantBeSaved() async throws {
+        defer { finish() }
+        let gate = Gate()
+        let (memo, export) = try await beginExport(.pdf, to: folder.appending(path: "Trip.pdf"), gate: gate)
+        memo.editor.snapshotError = MemoEditorError.unavailable
+        #expect(await memo.model.readyToQuit() == false)
+        gate.open()
+        await export.value
     }
 
     @Test func theMemoHasTheKeyboardAfterPrinting() async throws {

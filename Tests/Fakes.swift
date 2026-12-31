@@ -118,8 +118,13 @@ final class FakeEditor: Editing {
     func portableMarkdown() async throws -> String { try await snapshot() }
     var plainTextOutput = ""
     var pdfOutput = PDFExport()
-    func plainText() async throws -> String { plainTextOutput }
+    var duringExport: (() async throws -> Void)?
+    func plainText() async throws -> String {
+        try await duringExport?()
+        return plainTextOutput
+    }
     func writePDF(to url: URL) async throws -> PDFExport {
+        try await duringExport?()
         try Data("%PDF \(text)".utf8).write(to: url)
         return pdfOutput
     }

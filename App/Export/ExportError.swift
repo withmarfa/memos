@@ -56,6 +56,13 @@ struct ExportFailure: LocalizedError {
     }
 }
 
+struct ExportUnfinished: LocalizedError {
+    let title: String
+
+    var errorDescription: String? { "“\(Memo.abbreviated(title, to: 40))” is still being exported" }
+    var recoverySuggestion: String? { "Memos stays open so that the export can finish. To quit without it, quit again." }
+}
+
 struct LeftOutPictures: LocalizedError {
     let descriptions: [String]
 

@@ -189,8 +189,16 @@ final class AppModel {
     @ObservationIgnored private var windowBehavior: NSWindow.CollectionBehavior = []
     @ObservationIgnored private var unsaved: String?
     @ObservationIgnored private var sharePicker: NSSharingServicePicker?
-    @ObservationIgnored private var exporting = false
+    private enum ExportStage: Equatable {
+        case ended, failed, choosing
+        case writing(title: String)
+        // Quit waited long enough, and the next one leaves it behind.
+        case overdue
+    }
+
+    @ObservationIgnored private var exportStage = ExportStage.ended
     @ObservationIgnored private var exportedID: Memo.ID?
+    @ObservationIgnored var exportPatience = Duration.seconds(60)
     @ObservationIgnored var chooseExport: @MainActor (ExportRequest) async -> ExportChoice? = { _ in nil }
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     @ObservationIgnored private var storeChangeTask: Task<Void, Never>?
@@ -706,10 +714,11 @@ final class AppModel {
     }
 
     func export() async {
-        guard !exporting, !convertingStorage, current != nil else { return }
-        exporting = true
+        guard exportStage == .ended || exportStage == .failed, !convertingStorage, current != nil else { return }
+        exportStage = .choosing
+        var stage = ExportStage.ended
         defer {
-            exporting = false
+            exportStage = stage
             editor.focus()
         }
         showWindowIfHidden()
@@ -723,9 +732,11 @@ final class AppModel {
             NSApp.activate()
             guard let choice = await chooseExport(request) else { return }
             defaults.set(choice.format.rawValue, forKey: Self.exportFormatKey)
+            exportStage = .writing(title: title)
             do {
                 try await write(markdown, to: choice)
             } catch {
+                stage = .failed
                 throw ExportFailure(title: title, cause: error, destination: choice.url)
             }
         } catch { report(error) }
@@ -1016,6 +1027,30 @@ final class AppModel {
             report(error)
             return false
         }
+    }
+
+    func readyToQuit() async -> Bool {
+        var kept: String?
+        repeat {
+            guard await flushForLeaving(.quit) else { return false }
+            kept = current?.markdown
+            guard await exportEnded() else { return false }
+        } while current?.markdown != kept
+        return true
+    }
+
+    private func exportEnded() async -> Bool {
+        guard case .writing(let title) = exportStage else { return true }
+        let deadline = ContinuousClock.now + exportPatience
+        while case .writing = exportStage {
+            guard ContinuousClock.now < deadline else {
+                exportStage = .overdue
+                report(ExportUnfinished(title: title))
+                return false
+            }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        return exportStage != .failed
     }
 
     var hasUnsavedText: Bool { unsaved != nil }
