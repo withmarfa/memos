@@ -174,7 +174,23 @@ struct InkKitBridgeTests {
         return window
     }
 
-    // In these, the test makes the web view first responder, as WebKit does by itself once the page has the focus.
+    @Test func keysTypedBeforeThePageFirstLoadsReachTheMemo() async throws {
+        let editor = EditorController(images: FakeImageStore())
+        let window = ReadingPanel(contentRect: NSRect(x: 100, y: 100, width: 500, height: 600),
+                                  styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = editor.webView
+        defer { window.orderOut(nil); window.contentView = nil; window.close() }
+        window.makeKeyAndOrderFront(nil)
+        editor.documentID = "memo"
+        editor.load("First\n")
+        editor.focus(atStart: true)
+        try press("a", 0, in: window)
+        try await waitUntil { try await editor.snapshot().contains("a") }
+        #expect(try await editor.snapshot() == "aFirst\n")
+    }
+
+    // Where a test makes the web view first responder, it does what WebKit does by itself once the page has the focus.
     @Test func keysHeldWhileAMemoLoadsStayAheadOfNewerOnes() async throws {
         let editor = EditorController(images: FakeImageStore())
         let window = try await keyWindow(showing: editor, "First\n")

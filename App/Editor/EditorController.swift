@@ -41,7 +41,8 @@ final class EditorController: NSObject, Editing {
     @ObservationIgnored private var searchQuery = ""
     @ObservationIgnored private var findInset = 0.0
     private(set) var isReady = false {
-        didSet { if isReady, !oldValue { resumeFocus() } }
+        // The page is ready before its first memo is, which takes the focus once it has loaded.
+        didSet { if isReady, !loading { resumeFocus() } }
     }
     @ObservationIgnored private var acceptsInput = false {
         didSet { publishInputReadiness() }
@@ -291,7 +292,7 @@ final class EditorController: NSObject, Editing {
             dropPendingInput()
             return
         }
-        guard isReady else {
+        guard isReady, !loading else {
             wantsFocus = true
             wantsStart = atStart
             window.makeFirstResponder(pendingFocusInput)
@@ -307,7 +308,7 @@ final class EditorController: NSObject, Editing {
             guard let self, self.handOver == expected else { return }
             self.handingOver = false
             // A reload under way would replace the text these keys went into.
-            guard self.isReady else {
+            guard self.isReady, !self.loading else {
                 self.wantsFocus = true
                 self.wantsStart = atStart
                 return
