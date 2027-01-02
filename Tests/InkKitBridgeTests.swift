@@ -154,6 +154,91 @@ struct InkKitBridgeTests {
         #expect(typed == "bcddChosen memo\n\nBody\n")
     }
 
+    private func field(_ name: String, in view: NSView) -> OverlayTextField? {
+        if let field = view as? OverlayTextField, field.placeholderString == name { return field }
+        return view.subviews.lazy.compactMap { field(name, in: $0) }.first
+    }
+
+    // Events wait in the queue while the app is busy, so each is handled before the next screen update.
+    @Test func clicksOnAFindBarThatIsStillOpeningNeverReachTheMemo() async throws {
+        let name = "find-clicks-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let text = "First\n\nSecond\n\nThird\n"
+        let store = ChangeableStore([Memo(id: UUID(), markdown: text, favorite: false, createdAt: .now, updatedAt: .now)])
+        let editor = EditorController(images: FakeImageStore())
+        let model = AppModel(store: store, images: FakeImageStore(), defaults: defaults, editor: editor)
+        let panel = MemoPanel(content: MainView().environment(model), restoresFrame: false)
+        model.attach(panel)
+        defer { panel.orderOut(nil); panel.contentView = nil; panel.close() }
+        panel.makeKeyAndOrderFront(nil)
+        await model.start()
+        _ = try await editor.snapshot()
+        let content = try #require(panel.contentView)
+        func mouse(_ type: NSEvent.EventType, at point: NSPoint) throws -> NSEvent {
+            try #require(NSEvent.mouseEvent(
+                with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: panel.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1
+            ))
+        }
+        func queue(clicks: [NSPoint], then letter: String) throws {
+            for point in clicks {
+                NSApp.postEvent(try mouse(.leftMouseDown, at: point), atStart: false)
+                NSApp.postEvent(try mouse(.leftMouseUp, at: point), atStart: false)
+            }
+            NSApp.postEvent(try #require(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: panel.windowNumber, context: nil, characters: letter,
+                charactersIgnoringModifiers: letter, isARepeat: false, keyCode: 6
+            )), atStart: false)
+        }
+        func center(_ name: String) throws -> NSPoint {
+            let field = try #require(field(name, in: content))
+            return field.convert(NSPoint(x: field.bounds.midX, y: field.bounds.midY), to: nil)
+        }
+
+        model.overlay = .find
+        model.showingReplacement = true
+        try await waitUntil { await MainActor.run { field("Find", in: content) != nil && field("Replace with", in: content) != nil } }
+        try await Task.sleep(for: .milliseconds(300))
+        let find = try center("Find")
+        let replace = try center("Replace with")
+        let width = try #require(field("Find", in: content)).bounds.width
+        let arrow = NSPoint(x: find.x - width / 2 - 30, y: find.y)
+        func expectNoClickThrough(from bottom: CGFloat, _ state: String) {
+            for x in stride(from: arrow.x - 6, through: find.x + width / 2 + 100, by: 4) {
+                for y in stride(from: bottom - 14, through: find.y + 14, by: 2) {
+                    let hit = content.hitTest(content.superview?.convert(NSPoint(x: x, y: y), from: nil) ?? .zero)
+                    #expect(hit !== editor.webView && hit?.isDescendant(of: editor.webView) != true,
+                            "\(state) lets a click through at \(x), \(y)")
+                }
+            }
+        }
+        expectNoClickThrough(from: replace.y, "The open bar")
+        model.dismissOverlay()
+        try await waitUntil { await MainActor.run { field("Find", in: content) == nil } }
+        _ = try await editor.webView.evaluateJavaScript("""
+        window.memoClicks = 0;
+        document.addEventListener('mousedown', () => { window.memoClicks += 1 }, true);
+        true
+        """)
+        model.overlay = .find
+        try queue(clicks: [find], then: "f")
+        try await waitUntil { await MainActor.run { model.findText == "f" } }
+        try queue(clicks: [arrow, replace], then: "r")
+        try await waitUntil { await MainActor.run { model.replacementText == "r" } }
+        #expect(model.findText == "f")
+
+        // The arrow's own click opens the row, and nothing has run since.
+        model.showingReplacement = false
+        try await Task.sleep(for: .milliseconds(300))
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] { NSApp.sendEvent(try mouse(type, at: arrow)) }
+        #expect(model.showingReplacement)
+        expectNoClickThrough(from: replace.y, "The opening row")
+        #expect(try await editor.webView.evaluateJavaScript("window.memoClicks") as? Int == 0)
+        #expect(try await editor.snapshot() == text)
+    }
+
     @Test func fireAndForgetRefusalWarnsWithoutDisablingTheBridgeAndIgnoresStaleWarnings() async throws {
         let editor = EditorController(images: FakeImageStore())
         editor.documentID = "fixture"
