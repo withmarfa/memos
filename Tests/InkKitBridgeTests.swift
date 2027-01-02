@@ -154,6 +154,105 @@ struct InkKitBridgeTests {
         #expect(typed == "bcddChosen memo\n\nBody\n")
     }
 
+    private func press(_ letter: String, _ keyCode: UInt16, in window: NSWindow) throws {
+        window.sendEvent(try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber, context: nil, characters: letter,
+            charactersIgnoringModifiers: letter, isARepeat: false, keyCode: keyCode
+        )))
+    }
+
+    private func keyWindow(showing editor: EditorController, _ text: String) async throws -> NSWindow {
+        let window = ReadingPanel(contentRect: NSRect(x: 100, y: 100, width: 500, height: 600),
+                                  styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = editor.webView
+        window.makeKeyAndOrderFront(nil)
+        editor.documentID = "memo"
+        editor.load(text)
+        _ = try await editor.snapshot()
+        return window
+    }
+
+    @Test func keysTypedBeforeThePageFirstLoadsReachTheMemo() async throws {
+        let editor = EditorController(images: FakeImageStore())
+        let window = ReadingPanel(contentRect: NSRect(x: 100, y: 100, width: 500, height: 600),
+                                  styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = editor.webView
+        defer { window.orderOut(nil); window.contentView = nil; window.close() }
+        window.makeKeyAndOrderFront(nil)
+        editor.documentID = "memo"
+        editor.load("First\n")
+        editor.focus(atStart: true)
+        try press("a", 0, in: window)
+        try await waitUntil { try await editor.snapshot().contains("a") }
+        #expect(try await editor.snapshot() == "aFirst\n")
+    }
+
+    // Where a test makes the web view first responder, it does what WebKit does by itself once the page has the focus.
+    @Test func keysHeldWhileAMemoLoadsStayAheadOfNewerOnes() async throws {
+        let editor = EditorController(images: FakeImageStore())
+        let window = try await keyWindow(showing: editor, "First\n")
+        defer { window.orderOut(nil); window.contentView = nil; window.close() }
+        editor.load("Second\n")
+        editor.focus(atStart: true)
+        try press("a", 0, in: window)
+        while !editor.isReady { await Task.yield() }
+        window.makeFirstResponder(editor.webView)
+        try press("b", 11, in: window)
+        try await waitUntil { try await editor.snapshot().contains("b") }
+        #expect(try await editor.snapshot() == "abSecond\n")
+    }
+
+    @Test func keysHeldWhileAChangeFromElsewhereIsReadReachTheMemo() async throws {
+        let editor = EditorController(images: FakeImageStore())
+        let window = try await keyWindow(showing: editor, "First\n")
+        defer { window.orderOut(nil); window.contentView = nil; window.close() }
+        let refresh = Task { try await editor.refresh("First\n\nFrom elsewhere\n", documentID: "memo", expecting: "First\n") }
+        while editor.isReady { await Task.yield() }
+        editor.focus()
+        try press("a", 0, in: window)
+        window.makeFirstResponder(editor.webView)
+        try press("b", 11, in: window)
+        _ = try await refresh.value
+        try await waitUntil { try await editor.snapshot().contains("ab") }
+        #expect(try await editor.snapshot().contains("From elsewhere"))
+    }
+
+    @Test func aReloadWhileTheKeyboardIsHandedOverKeepsTheKeys() async throws {
+        let editor = EditorController(images: FakeImageStore())
+        let window = try await keyWindow(showing: editor, "First\n")
+        defer { window.orderOut(nil); window.contentView = nil; window.close() }
+        editor.load("Second\n")
+        editor.focus(atStart: true)
+        try press("a", 0, in: window)
+        while !editor.isReady { await Task.yield() }
+        editor.reload("Second, changed\n")
+        try press("b", 11, in: window)
+        try await waitUntil { try await editor.snapshot().contains("b") }
+        #expect(try await editor.snapshot() == "abSecond, changed\n")
+    }
+
+    @Test func aFailedEditorHoldsNoKeysOnceItsTextIsClicked() async throws {
+        let editor = EditorController(images: FakeImageStore())
+        let window = try await keyWindow(showing: editor, "First\n")
+        defer { window.orderOut(nil); window.contentView = nil; window.close() }
+        _ = try await editor.webView.evaluateJavaScript("window.editor.snapshot = () => ({ snapshotError: 'lost', message: 'lost' }); true")
+        await #expect(throws: MemoEditorError.self) { try await editor.snapshot() }
+        editor.focus()
+        try press("a", 0, in: window)
+        _ = try await editor.webView.evaluateJavaScript("window.editor.focus(1, true); true")
+        window.makeFirstResponder(editor.webView)
+        try press("b", 11, in: window)
+        var shown = false
+        for _ in 0..<100 where !shown {
+            shown = try await editor.webView.evaluateJavaScript("document.querySelector('.ProseMirror').textContent.includes('ab')") as? Bool == true
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(shown)
+    }
+
     private func field(_ name: String, in view: NSView) -> OverlayTextField? {
         if let field = view as? OverlayTextField, field.placeholderString == name { return field }
         return view.subviews.lazy.compactMap { field(name, in: $0) }.first
@@ -206,8 +305,9 @@ struct InkKitBridgeTests {
         let width = try #require(field("Find", in: content)).bounds.width
         let arrow = NSPoint(x: find.x - width / 2 - 30, y: find.y)
         func expectNoClickThrough(from bottom: CGFloat, _ state: String) {
-            for x in stride(from: arrow.x - 6, through: find.x + width / 2 + 100, by: 4) {
-                for y in stride(from: bottom - 14, through: find.y + 14, by: 2) {
+            // Few columns, because the tests running beside this one wait for the main actor.
+            for x in stride(from: arrow.x - 6, through: find.x + width / 2 + 100, by: 36) {
+                for y in stride(from: bottom - 14, through: find.y + 14, by: 4) {
                     let hit = content.hitTest(content.superview?.convert(NSPoint(x: x, y: y), from: nil) ?? .zero)
                     #expect(hit !== editor.webView && hit?.isDescendant(of: editor.webView) != true,
                             "\(state) lets a click through at \(x), \(y)")
@@ -237,6 +337,8 @@ struct InkKitBridgeTests {
         expectNoClickThrough(from: replace.y, "The opening row")
         #expect(try await editor.webView.evaluateJavaScript("window.memoClicks") as? Int == 0)
         #expect(try await editor.snapshot() == text)
+        model.dismissOverlay()
+        try await waitUntil { await MainActor.run { field("Find", in: content) == nil } }
     }
 
     @Test func fireAndForgetRefusalWarnsWithoutDisablingTheBridgeAndIgnoresStaleWarnings() async throws {

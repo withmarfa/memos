@@ -136,6 +136,7 @@ final class OverlayTextField: NSTextField {
 
 final class PendingInputResponder: NSResponder {
     private var events: [NSEvent] = []
+    var isEmpty: Bool { events.isEmpty }
     override var acceptsFirstResponder: Bool { true }
     override func keyDown(with event: NSEvent) { if !event.isARepeat { events.append(event) } }
     func discardEvents() { events.removeAll() }
