@@ -40,7 +40,9 @@ final class EditorController: NSObject, Editing {
     private(set) var searchState = EditorSearchState()
     @ObservationIgnored private var searchQuery = ""
     @ObservationIgnored private var findInset = 0.0
-    private(set) var isReady = false
+    private(set) var isReady = false {
+        didSet { if isReady, !oldValue { resumeFocus() } }
+    }
     @ObservationIgnored private var acceptsInput = false {
         didSet { publishInputReadiness() }
     }
@@ -78,6 +80,8 @@ final class EditorController: NSObject, Editing {
     @ObservationIgnored private var wantsStart = false
     @ObservationIgnored private var preparingFocus = false
     @ObservationIgnored private var handOver = 0
+    @ObservationIgnored private var handingOver = false
+    @ObservationIgnored private var loading = false
     @ObservationIgnored private let pendingFocusInput = PendingInputResponder()
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var refreshPreviousGeneration: Int?
@@ -107,6 +111,10 @@ final class EditorController: NSObject, Editing {
         // WebKit can take the keyboard before the held keys are handed over, and these would overtake them.
         webView.holdKey = { [weak self] event in
             guard let self, !self.pendingFocusInput.isEmpty else { return false }
+            guard self.handOverIsComing else {
+                self.handOverKeys()
+                return false
+            }
             self.pendingFocusInput.keyDown(with: event)
             return true
         }
@@ -173,6 +181,7 @@ final class EditorController: NSObject, Editing {
         generation += 1
         diagnostics?.record(.loaded, operation: keepingCaret ? .reload : .load, generation: generation)
         pendingMarkdown = markdown
+        loading = true
         isReady = false
         acceptsInput = false
         caret = CaretState()
@@ -195,15 +204,15 @@ final class EditorController: NSObject, Editing {
                 _ = try await self.webView.evaluateJavaScript("window.editor.\(method)(\(json(markdown)), \(expectedGeneration), \(json(expectedDocumentID)))")
                 guard self.generation == expectedGeneration, self.documentID == expectedDocumentID else { throw MemoEditorError.documentChanged }
                 self.failure = nil
+                self.loading = false
                 self.isReady = true
                 self.setFindInset(self.findInset)
                 if keepingCaret, self.webView.ownsFirstResponder(in: self.webView.window) { self.acceptsInput = true }
-                if self.wantsFocus {
-                    if self.keepsKeyboard { self.focus(atStart: self.wantsStart) }
-                    else { self.wantsFocus = false; self.dropPendingInput() }
-                }
             } catch {
-                if self.generation == expectedGeneration, self.documentID == expectedDocumentID { self.failure = error }
+                if self.generation == expectedGeneration, self.documentID == expectedDocumentID {
+                    self.loading = false
+                    self.failure = error
+                }
                 throw error
             }
         }
@@ -236,8 +245,24 @@ final class EditorController: NSObject, Editing {
         return window.firstResponder === pendingFocusInput || webView.ownsFirstResponder(in: window)
     }
 
+    // False once the editor has failed: keys held for a hand-over that never comes would hold all later ones.
+    private var handOverIsComing: Bool {
+        preparingFocus || handingOver || (wantsFocus && (loading || failure == nil))
+    }
+
+    private func resumeFocus() {
+        guard wantsFocus else { return }
+        if keepsKeyboard {
+            focus(atStart: wantsStart)
+        } else {
+            wantsFocus = false
+            dropPendingInput()
+        }
+    }
+
     private func dropPendingInput() {
         handOver += 1
+        handingOver = false
         pendingFocusInput.discardEvents()
         guard let window = webView.window, window.firstResponder === pendingFocusInput else { return }
         window.makeFirstResponder(nil)
@@ -276,10 +301,17 @@ final class EditorController: NSObject, Editing {
         let buffering = window.firstResponder === pendingFocusInput
         if !buffering { window.makeFirstResponder(webView) }
         handOver += 1
+        handingOver = true
         let expected = handOver
-        // Whatever the page answers, and for whichever version of this memo: keys left waiting would hold all later ones.
         call("focus", String(generation), String(atStart), answered: { [weak self] in
             guard let self, self.handOver == expected else { return }
+            self.handingOver = false
+            // A reload under way would replace the text these keys went into.
+            guard self.isReady else {
+                self.wantsFocus = true
+                self.wantsStart = atStart
+                return
+            }
             self.handOverKeys()
         })
     }
@@ -288,7 +320,7 @@ final class EditorController: NSObject, Editing {
         guard allowsFocus, let window = webView.window, window.isKeyWindow, keepsKeyboard else { return dropPendingInput() }
         window.makeFirstResponder(webView)
         for event in pendingFocusInput.takeEvents() { window.sendEvent(event) }
-        acceptsInput = isReady
+        acceptsInput = true
     }
 
     // Invisible; the generation lets a test tell a new memo's readiness from the last memo's.
