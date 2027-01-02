@@ -275,9 +275,11 @@ import Testing
         #expect(editor.focusCount == before)
         try await row(opened).choose(withReturn: true)
         try await waitUntil { await MainActor.run { model.current?.id == opened && editor.focusCount == before + 1 } }
+        #expect(editor.focusedAtStart)
         try await row(opened).choose(withReturn: true)
         try await waitUntil { await MainActor.run { editor.focusCount == before + 2 } }
         #expect(model.current?.id == opened)
+        #expect(!editor.focusedAtStart)
     }
 
     @Test func goingBackFromThePaletteWithReturnIsReadyToTypeIn() async throws {

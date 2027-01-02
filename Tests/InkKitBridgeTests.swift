@@ -116,6 +116,44 @@ struct InkKitBridgeTests {
         #expect(try await editor.snapshot().contains("ba"))
     }
 
+    @Test func keysTypedRightAfterReturnInBrowseReachTheStartOfTheChosenMemo() async throws {
+        let name = "browse-return-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let chosen = Memo(id: UUID(), markdown: "Chosen memo\n\nBody\n", favorite: false, createdAt: .now, updatedAt: .now)
+        let store = ChangeableStore([Memo(id: UUID(), markdown: "Open memo\n", favorite: false, createdAt: .now, updatedAt: .now), chosen])
+        let editor = EditorController(images: FakeImageStore())
+        let model = AppModel(store: store, images: FakeImageStore(), defaults: defaults, editor: editor)
+        let panel = MemoPanel(content: MainView().environment(model), restoresFrame: false)
+        model.attach(panel)
+        defer { panel.orderOut(nil); panel.contentView = nil; panel.close() }
+        panel.makeKeyAndOrderFront(nil)
+        await model.start()
+        _ = try await editor.snapshot()
+        func press(_ characters: String, _ keyCode: UInt16, held: Bool = false) throws {
+            panel.sendEvent(try #require(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: panel.windowNumber, context: nil, characters: characters,
+                charactersIgnoringModifiers: characters, isARepeat: held, keyCode: keyCode
+            )))
+        }
+        model.toggle(.browse)
+        try await waitUntil { await MainActor.run { (panel.firstResponder as? NSTextView)?.delegate is OverlayTextField } }
+        try await Task.sleep(for: .milliseconds(200))
+        try press("\u{F701}", 125)
+        try press("\r", 36)
+        try press("\r", 36, held: true)
+        try press("b", 11)
+        try await waitUntil { await MainActor.run { model.current?.id == chosen.id && editor.webView.ownsFirstResponder(in: panel) } }
+        try press("\r", 36, held: true)
+        try press("c", 8)
+        try press("d", 2)
+        try press("d", 2, held: true)
+        try await waitUntil { try await editor.snapshot().contains("dd") }
+        let typed = try await editor.snapshot()
+        #expect(typed == "bcddChosen memo\n\nBody\n")
+    }
+
     @Test func fireAndForgetRefusalWarnsWithoutDisablingTheBridgeAndIgnoresStaleWarnings() async throws {
         let editor = EditorController(images: FakeImageStore())
         editor.documentID = "fixture"

@@ -30,14 +30,14 @@ extension AppModel {
             PaletteItem(
                 id: "back", title: "Go Back", symbol: "arrow.left.circle", shortcut: shortcuts.label(.back),
                 section: "Navigate", enabled: history.canGoBack, restoresEditor: false,
-                returnAction: { Task { await self.goBack(composing: true) } }
+                returnAction: { self.compose { await self.goBack(composing: true) } }
             ) {
                 Task { await self.goBack() }
             },
             PaletteItem(
                 id: "forward", title: "Go Forward", symbol: "arrow.right.circle", shortcut: shortcuts.label(.forward),
                 section: "Navigate", enabled: history.canGoForward, restoresEditor: false,
-                returnAction: { Task { await self.goForward(composing: true) } }
+                returnAction: { self.compose { await self.goForward(composing: true) } }
             ) {
                 Task { await self.goForward() }
             },
@@ -117,7 +117,7 @@ extension AppModel {
                 accented: memo.favorite,
                 quietSymbol: true,
                 restoresEditor: false,
-                returnAction: { Task { await self.open(memo.id, composing: true) } }
+                returnAction: { self.compose { await self.open(memo.id, composing: true) } }
             ) {
                 Task { await self.open(memo.id) }
             }

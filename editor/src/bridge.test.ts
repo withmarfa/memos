@@ -56,7 +56,7 @@ interface Bridge {
     foldHeadings: boolean
     plainTextPaste: boolean
   }): void
-  focus(generation: number): unknown
+  focus(generation: number, atStart?: boolean): unknown
   blur(generation: number): unknown
   find(text: string, generation: number, direction?: number): unknown
   setFindInset(height: number, generation: number): unknown
@@ -726,6 +726,45 @@ describe('the page', () => {
     expect(bridge().focus(generation)).toBeUndefined()
     expect(bridge().blur(generation)).toBeUndefined()
     expect(bridge().blur(generation - 1)).toMatchObject({ commandError: 'stale-document' })
+  })
+
+  it.each([
+    ['a heading', '# Notes\n\nBody\n', '# zNotes\n\nBody\n'],
+    ['front matter', '---\ntitle: x\n---\n\nBody\n', '---\ntitle: x\n---\n\nzBody\n'],
+    ['only a divider', '***\n', '***\n\nz\n'],
+    ['only a comment', '<!-- note -->\n', '<!-- note -->\n\nz\n'],
+  ])('types at the start of a memo with %s, and only when asked', (_, text, typed) => {
+    open(text)
+    expect(bridge().focus(generation, true)).toBeUndefined()
+    expect(saved()).toBe(text)
+    inkkit.insertText('z', generation)
+    expect(saved()).toBe(typed)
+    open('One\n\nTwo\n')
+    bridge().focus(generation)
+    inkkit.insertText('z', generation)
+    expect(saved()).toBe('One\n\nTwoz\n')
+  })
+
+  it('shows the top of another memo and keeps the place in the open one', () => {
+    const root = document.getElementById('editor')!
+    const text = 'One\n\nTwo\n'
+    open(text)
+    root.scrollTop = 150
+    const id = `memo-${generation}`
+    bridge().reload(text, ++generation, id)
+    expect(root.scrollTop).toBe(150)
+    expect(
+      bridge().refresh(generation, generation + 1, id, id, text, `${text}\nThree\n`),
+    ).toMatchObject({ applied: true })
+    expect(root.scrollTop).toBe(150)
+    bridge().rebind(generation + 1, generation + 2, id, 'moved')
+    generation += 2
+    expect(root.scrollTop).toBe(150)
+    inkkit.insertText('z', generation)
+    bridge().undo(generation)
+    expect(root.scrollTop).toBe(150)
+    open('Another\n')
+    expect(root.scrollTop).toBe(0)
   })
 
   it('takes the accent through InkKit’s token', () => {

@@ -462,8 +462,17 @@ final class AppModel {
         }
     }
 
+    // Takes the keyboard before the task starts, so a letter typed straight after Return isn't lost.
+    func compose(_ open: @escaping () async -> Void) {
+        editor.prepareFocus()
+        Task {
+            await open()
+            editor.cancelPreparedFocus()
+        }
+    }
+
     func open(_ id: Memo.ID, recording: Bool = true, composing: Bool = false) async {
-        editor.releaseFocus()
+        if !composing { editor.releaseFocus() }
         showWindowIfHidden()
         guard id != current?.id else {
             if composing { editor.focus() }
@@ -473,7 +482,7 @@ final class AppModel {
         do {
             guard let memo = try await store.get(id) else { return }
             show(memo, recording: recording)
-            if composing { editor.focus() }
+            if composing { editor.focus(atStart: true) }
         } catch {
             report(error)
         }

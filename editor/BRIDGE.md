@@ -6,9 +6,9 @@ The editor build generates host dependency notices and copies Inkkit's license a
 
 ## Documents and snapshots
 
-`load(text, generation, documentId)` and `reload(text, generation, documentId)` pass Markdown documents to InkKit. `snapshot(expectedGeneration)` returns complete current source with `documentId`, `generation`, `revision`, `format`, and `dirty`. Unchanged text is a successful snapshot; readiness, composition, pending images, stale generations, and script failures throw. Native save, export, close, switching, and termination must stop when retrieval fails.
+`load(text, generation, documentId)` and `reload(text, generation, documentId)` pass Markdown documents to InkKit. A load shows the top of the document; a reload keeps the scroll position. `snapshot(expectedGeneration)` returns complete current source with `documentId`, `generation`, `revision`, `format`, and `dirty`. Unchanged text is a successful snapshot; readiness, composition, pending images, stale generations, and script failures throw. Native save, export, close, switching, and termination must stop when retrieval fails.
 
-`blur(expectedGeneration)` releases focus only from the editor’s text surface in the current generation, because native responder resignation does not clear WebKit’s retained DOM focus. Native reading selection submits this before resigning the editor’s responder. It leaves embedded controls and other responders focused; subsequent explicit focus remains ordered after it. `focus(expectedGeneration)` is scoped the same way.
+`blur(expectedGeneration)` releases focus only from the editor’s text surface in the current generation, because native responder resignation does not clear WebKit’s retained DOM focus. Native reading selection submits this before resigning the editor’s responder. It leaves embedded controls and other responders focused; subsequent explicit focus remains ordered after it. `focus(expectedGeneration, atStart = false)` is scoped the same way. With `atStart`, it first puts the caret at the start of the text, after any front matter. Without it, the caret stays where it is, which after a load is the end.
 
 Spaces and tabs after the last text of a block an edit reaches are not part of the snapshot. The editor keeps the typed space and the caret after it, but `snapshot`, `changed` and `refresh` all report the text without it, and a space that changes nothing else posts no `changed`. Native code compares only snapshot text with the store, never what the page shows, so its own save of `Milk` after `Milk ` is typed reads back as unchanged and does not reload the memo over the space.
 
@@ -72,7 +72,7 @@ PDF export passes `forPDF`, which gives `printableSnapshot` three options. Its o
 
 Memos keeps `--inkkit-line-height: 1.55` and uses Inkkit's default drawn caret and selection. The native integration tests check their alignment on wrapped lines in the bundled WKWebView; the UI test checks selection, copying, and reopening in the app.
 
-The native controller buffers initial typing while a requested document loads, and replays it only after that generation has focus. Moving focus elsewhere or loading another document discards pending input.
+The native controller buffers initial typing while a requested document loads, and for a memo chosen with Return from the moment of the choice. It replays the typing only after that generation has focus. Moving focus elsewhere or loading another document discards pending input.
 
 The host registers the scrolling editor root with `setViewport`, with 24 CSS pixels at the top for the fade and 96 at the bottom for the formatting bar and count. `setFindInset(height, generation)` replaces the top inset with the measured find-panel height, including its outer spacing, or the 24-pixel baseline, whichever is larger. Closing Find restores the baseline. InkKit uses these insets when revealing the caret and search results.
 

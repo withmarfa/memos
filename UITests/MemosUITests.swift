@@ -321,8 +321,9 @@ final class MemosUITests: XCTestCase {
         XCTAssertTrue(result.waitForExistence(timeout: 5), app.debugDescription)
         result.click()
         expectText("Second reading memo", in: editor)
+        let clicked = editor.value as? String
         app.typeKey("q", modifierFlags: [])
-        expectText("Second reading memo", in: editor)
+        XCTAssertEqual(editor.value as? String, clicked)
         attach(app, name: "A memo clicked in Browse opens for reading")
         app.typeKey("p", modifierFlags: .command)
         XCTAssertTrue(search.waitForExistence(timeout: 5), app.debugDescription)

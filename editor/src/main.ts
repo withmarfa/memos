@@ -301,6 +301,8 @@ function snapshotRejection(error: unknown) {
     ...errorFields(error, generation, editor, diagnosticsEnabled),
   }
 }
+// InkKit refuses text typed before the opening fence.
+const frontMatter = /^---\n[^]*?\n---\n/
 const facade = {
   setDiagnosticsEnabled(enabled: boolean) {
     diagnosticsEnabled = enabled
@@ -314,6 +316,8 @@ const facade = {
   },
   load(text: string, nextGeneration: number, documentId = String(nextGeneration)) {
     editor.loadDocument({ text, generation: nextGeneration, documentId, format: 'md' })
+    // InkKit keeps the scroll position of the document it replaces.
+    root.scrollTop = 0
     generation = nextGeneration
     scheduleCounts()
   },
@@ -407,7 +411,16 @@ const facade = {
     }),
   moveBlock: (direction: 'up' | 'down', expected: number) =>
     command(() => editor.moveBlock(direction, expected)),
-  focus: (expected: number) => command(() => editor.focus(expected)),
+  focus: (expected: number, atStart = false) =>
+    command(() => {
+      if (atStart) {
+        const { snapshotId, text } = editor.textSnapshot(expected)
+        const start = frontMatter.exec(text)?.[0].length ?? 0
+        // With no text, as in a memo that is one divider, a range would select the divider and a letter replace it.
+        if (text) editor.selectTextRange({ snapshotId, from: start, to: start })
+      }
+      editor.focus(expected)
+    }),
   // Native responder resignation does not clear WebKit's retained DOM text focus.
   blur: (expected: number) => command(() => editor.blur(expected)),
   find: (text: string, expected: number, direction = 0) =>
