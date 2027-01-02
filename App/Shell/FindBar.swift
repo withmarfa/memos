@@ -18,9 +18,11 @@ struct FindBar: View {
     var body: some View {
         HStack(spacing: 4) {
             iconButton(model.showingReplacement ? "Hide Replacement" : "Show Replacement", symbol: "chevron.right") {
-                withAnimation(.easeInOut(duration: 0.16)) { model.showingReplacement.toggle() }
+                model.showingReplacement.toggle()
             }
             .rotationEffect(.degrees(model.showingReplacement ? 90 : 0))
+            // Only the arrow: until a row that slides open has its full height, a click on its edge goes through it.
+            .animation(.easeInOut(duration: 0.16), value: model.showingReplacement)
             .accessibilityValue(model.showingReplacement ? "Expanded" : "Collapsed")
             .accessibilityIdentifier("find.disclosure")
 

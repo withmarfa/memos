@@ -175,14 +175,16 @@ struct InkKitBridgeTests {
         await model.start()
         _ = try await editor.snapshot()
         let content = try #require(panel.contentView)
+        func mouse(_ type: NSEvent.EventType, at point: NSPoint) throws -> NSEvent {
+            try #require(NSEvent.mouseEvent(
+                with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: panel.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1
+            ))
+        }
         func queue(clicks: [NSPoint], then letter: String) throws {
             for point in clicks {
-                for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-                    NSApp.postEvent(try #require(NSEvent.mouseEvent(
-                        with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                        windowNumber: panel.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1
-                    )), atStart: false)
-                }
+                NSApp.postEvent(try mouse(.leftMouseDown, at: point), atStart: false)
+                NSApp.postEvent(try mouse(.leftMouseUp, at: point), atStart: false)
             }
             NSApp.postEvent(try #require(NSEvent.keyEvent(
                 with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
@@ -190,7 +192,7 @@ struct InkKitBridgeTests {
                 charactersIgnoringModifiers: letter, isARepeat: false, keyCode: 6
             )), atStart: false)
         }
-        func centre(_ name: String) throws -> NSPoint {
+        func center(_ name: String) throws -> NSPoint {
             let field = try #require(field(name, in: content))
             return field.convert(NSPoint(x: field.bounds.midX, y: field.bounds.midY), to: nil)
         }
@@ -199,16 +201,20 @@ struct InkKitBridgeTests {
         model.showingReplacement = true
         try await waitUntil { await MainActor.run { field("Find", in: content) != nil && field("Replace with", in: content) != nil } }
         try await Task.sleep(for: .milliseconds(300))
-        let find = try centre("Find")
-        let replace = try centre("Replace with")
+        let find = try center("Find")
+        let replace = try center("Replace with")
         let width = try #require(field("Find", in: content)).bounds.width
         let arrow = NSPoint(x: find.x - width / 2 - 30, y: find.y)
-        for x in stride(from: arrow.x - 6, through: find.x + width / 2 + 100, by: 4) {
-            for y in stride(from: replace.y - 14, through: find.y + 14, by: 3) {
-                let hit = content.hitTest(content.superview?.convert(NSPoint(x: x, y: y), from: nil) ?? .zero)
-                #expect(hit !== editor.webView && hit?.isDescendant(of: editor.webView) != true, "The bar lets a click through at \(x), \(y)")
+        func expectNoClickThrough(from bottom: CGFloat, _ state: String) {
+            for x in stride(from: arrow.x - 6, through: find.x + width / 2 + 100, by: 4) {
+                for y in stride(from: bottom - 14, through: find.y + 14, by: 2) {
+                    let hit = content.hitTest(content.superview?.convert(NSPoint(x: x, y: y), from: nil) ?? .zero)
+                    #expect(hit !== editor.webView && hit?.isDescendant(of: editor.webView) != true,
+                            "\(state) lets a click through at \(x), \(y)")
+                }
             }
         }
+        expectNoClickThrough(from: replace.y, "The open bar")
         model.dismissOverlay()
         try await waitUntil { await MainActor.run { field("Find", in: content) == nil } }
         _ = try await editor.webView.evaluateJavaScript("""
@@ -222,6 +228,13 @@ struct InkKitBridgeTests {
         try queue(clicks: [arrow, replace], then: "r")
         try await waitUntil { await MainActor.run { model.replacementText == "r" } }
         #expect(model.findText == "f")
+
+        // The arrow's own click opens the row, and nothing has run since.
+        model.showingReplacement = false
+        try await Task.sleep(for: .milliseconds(300))
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] { NSApp.sendEvent(try mouse(type, at: arrow)) }
+        #expect(model.showingReplacement)
+        expectNoClickThrough(from: replace.y, "The opening row")
         #expect(try await editor.webView.evaluateJavaScript("window.memoClicks") as? Int == 0)
         #expect(try await editor.snapshot() == text)
     }
