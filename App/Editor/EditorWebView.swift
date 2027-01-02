@@ -4,12 +4,14 @@ import WebKit
 // The page never sees a dropped file's path, so the web view takes file drops itself.
 final class EditorWebView: WKWebView {
     var onPaste: () -> Bool = { false }
+    var holdKey: (NSEvent) -> Bool = { _ in false }
     var onInputActivity: () -> Void = {}
     var onFocusActivity: (Bool) -> Void = { _ in }
 
     private var pressedKey: UInt16?
 
     override func keyDown(with event: NSEvent) {
+        if holdKey(event) { return }
         // A Return held since it chose a memo would type empty lines into it.
         if !event.isARepeat { pressedKey = event.keyCode } else if event.keyCode != pressedKey { return }
         onInputActivity()

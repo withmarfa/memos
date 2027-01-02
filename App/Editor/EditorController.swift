@@ -77,6 +77,7 @@ final class EditorController: NSObject, Editing {
     @ObservationIgnored private var wantsFocus = false
     @ObservationIgnored private var wantsStart = false
     @ObservationIgnored private var preparingFocus = false
+    @ObservationIgnored private var handOver = 0
     @ObservationIgnored private let pendingFocusInput = PendingInputResponder()
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var refreshPreviousGeneration: Int?
@@ -103,6 +104,12 @@ final class EditorController: NSObject, Editing {
         imageHandler = handler
         webView = EditorWebView(frame: .zero, configuration: configuration)
         super.init()
+        // WebKit can take the keyboard before the held keys are handed over, and these would overtake them.
+        webView.holdKey = { [weak self] event in
+            guard let self, !self.pendingFocusInput.isEmpty else { return false }
+            self.pendingFocusInput.keyDown(with: event)
+            return true
+        }
         webView.onInputActivity = { [weak self] in
             guard let self else { return }
             self.diagnostics?.record(.input, generation: self.generation)
@@ -192,7 +199,7 @@ final class EditorController: NSObject, Editing {
                 self.setFindInset(self.findInset)
                 if keepingCaret, self.webView.ownsFirstResponder(in: self.webView.window) { self.acceptsInput = true }
                 if self.wantsFocus {
-                    if self.webView.window?.firstResponder === self.pendingFocusInput { self.focus(atStart: self.wantsStart) }
+                    if self.keepsKeyboard { self.focus(atStart: self.wantsStart) }
                     else { self.wantsFocus = false; self.dropPendingInput() }
                 }
             } catch {
@@ -224,7 +231,13 @@ final class EditorController: NSObject, Editing {
         window.makeFirstResponder(nil)
     }
 
+    private var keepsKeyboard: Bool {
+        guard let window = webView.window else { return false }
+        return window.firstResponder === pendingFocusInput || webView.ownsFirstResponder(in: window)
+    }
+
     private func dropPendingInput() {
+        handOver += 1
         pendingFocusInput.discardEvents()
         guard let window = webView.window, window.firstResponder === pendingFocusInput else { return }
         window.makeFirstResponder(nil)
@@ -262,13 +275,20 @@ final class EditorController: NSObject, Editing {
         wantsFocus = false
         let buffering = window.firstResponder === pendingFocusInput
         if !buffering { window.makeFirstResponder(webView) }
-        call("focus", String(generation), String(atStart)) { [weak self, weak window] in
-            guard let self, let window, self.allowsFocus, window.isKeyWindow,
-                  window.firstResponder === self.pendingFocusInput || self.webView.ownsFirstResponder(in: window) else { return }
-            window.makeFirstResponder(self.webView)
-            for event in self.pendingFocusInput.takeEvents() { window.sendEvent(event) }
-            self.acceptsInput = true
-        }
+        handOver += 1
+        let expected = handOver
+        // Whatever the page answers, and for whichever version of this memo: keys left waiting would hold all later ones.
+        call("focus", String(generation), String(atStart), answered: { [weak self] in
+            guard let self, self.handOver == expected else { return }
+            self.handOverKeys()
+        })
+    }
+
+    private func handOverKeys() {
+        guard allowsFocus, let window = webView.window, window.isKeyWindow, keepsKeyboard else { return dropPendingInput() }
+        window.makeFirstResponder(webView)
+        for event in pendingFocusInput.takeEvents() { window.sendEvent(event) }
+        acceptsInput = isReady
     }
 
     // Invisible; the generation lets a test tell a new memo's readiness from the last memo's.
@@ -754,19 +774,18 @@ final class EditorController: NSObject, Editing {
         call("clipboardResponse", json(requestID), json(response))
     }
 
-    private func call(_ function: String, _ arguments: String..., completion: (() -> Void)? = nil) {
+    private func call(_ function: String, _ arguments: String..., answered: (() -> Void)? = nil) {
         let expectedGeneration = generation
         let expectedDocumentID = documentID
         diagnostics?.record(.command, operation: EditorDiagnostics.Operation(rawValue: function), generation: generation)
         webView.evaluateJavaScript("window.editor.\(function)(\(arguments.joined(separator: ", ")))") { [weak self] result, error in
+            answered?()
             guard let self, self.generation == expectedGeneration, self.documentID == expectedDocumentID else { return }
             if let rejection = result as? [String: Any], let incident = EditorIncident(rejection, codeKey: "commandError") {
                 self.handleRefusal(incident)
             } else if error != nil {
                 self.captureIncident(EditorIncident(code: "script", generation: expectedGeneration))
                 log.error("editor command failed")
-            } else {
-                completion?()
             }
         }
     }
