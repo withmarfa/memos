@@ -731,6 +731,11 @@ describe('the page', () => {
   it.each([
     ['a heading', '# Notes\n\nBody\n', '# zNotes\n\nBody\n'],
     ['front matter', '---\ntitle: x\n---\n\nBody\n', '---\ntitle: x\n---\n\nzBody\n'],
+    [
+      'Windows line endings',
+      '---\r\ntitle: x\r\n---\r\n\r\nBody\r\n',
+      '---\r\ntitle: x\r\n---\r\n\r\nzBody\r\n',
+    ],
     ['only a divider', '***\n', '***\n\nz\n'],
     ['only a comment', '<!-- note -->\n', '<!-- note -->\n\nz\n'],
   ])('types at the start of a memo with %s, and only when asked', (_, text, typed) => {

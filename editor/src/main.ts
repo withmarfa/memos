@@ -302,7 +302,7 @@ function snapshotRejection(error: unknown) {
   }
 }
 // InkKit refuses text typed before the opening fence.
-const frontMatter = /^---\n[^]*?\n---\n/
+const frontMatter = /^---\r?\n[^]*?\r?\n---\r?\n/
 const facade = {
   setDiagnosticsEnabled(enabled: boolean) {
     diagnosticsEnabled = enabled
