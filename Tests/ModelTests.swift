@@ -262,6 +262,42 @@ import Testing
         #expect(editor.focusCount == before + 1)
     }
 
+    @Test func aMemoChosenWithReturnIsReadyToTypeInAndAClickReads() async throws {
+        let (model, store, editor) = await model("Existing memo", "Other memo")
+        let opened = try #require(model.current?.id)
+        let other = try #require(try await store.list(matching: nil).first { $0.id != opened })
+        func row(_ id: Memo.ID) async throws -> PaletteItem {
+            try #require(await model.browseItems("").first { $0.id == id.uuidString })
+        }
+        let before = editor.focusCount
+        try await row(other.id).choose(withReturn: false)
+        try await waitUntil { await MainActor.run { model.current?.id == other.id } }
+        #expect(editor.focusCount == before)
+        try await row(opened).choose(withReturn: true)
+        try await waitUntil { await MainActor.run { model.current?.id == opened && editor.focusCount == before + 1 } }
+        #expect(editor.focusedAtStart)
+        try await row(opened).choose(withReturn: true)
+        try await waitUntil { await MainActor.run { editor.focusCount == before + 2 } }
+        #expect(model.current?.id == opened)
+        #expect(!editor.focusedAtStart)
+    }
+
+    @Test func goingBackFromThePaletteWithReturnIsReadyToTypeIn() async throws {
+        let (model, store, editor) = await model("First", "Second")
+        let first = try #require(model.current?.id)
+        let second = try #require(try await store.list(matching: nil).first { $0.id != first })
+        await model.open(second.id)
+        func item(_ id: String) throws -> PaletteItem { try #require(model.paletteItems.first { $0.id == id }) }
+        let before = editor.focusCount
+        try item("back").choose(withReturn: true)
+        try await waitUntil { await MainActor.run { model.current?.id == first && editor.focusCount == before + 1 } }
+        try item("forward").choose(withReturn: true)
+        try await waitUntil { await MainActor.run { model.current?.id == second.id && editor.focusCount == before + 2 } }
+        try item("back").choose(withReturn: false)
+        try await waitUntil { await MainActor.run { model.current?.id == first } }
+        #expect(editor.focusCount == before + 2)
+    }
+
     @Test func newMemoDismissesFindAndRestoresEditing() async throws {
         let (model, _, editor) = await model("Existing memo")
         model.overlay = .find

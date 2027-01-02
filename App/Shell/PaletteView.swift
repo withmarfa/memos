@@ -12,7 +12,10 @@ struct PaletteItem: Identifiable {
     var enabled = true
     var restoresEditor = true
     var searchWords: [String] = []
+    var returnAction: (() -> Void)? = nil
     let action: () -> Void
+
+    func choose(withReturn: Bool) { (withReturn ? returnAction ?? action : action)() }
 }
 
 struct PaletteView: View {
@@ -38,7 +41,7 @@ struct PaletteView: View {
     var body: some View {
         VStack(spacing: 0) {
             OverlaySearchField(placeholder: placeholder, text: $query, isCurrent: isCurrent,
-                               submit: run, dismiss: dismiss, move: move, blur: dismiss)
+                               submit: { run(withReturn: true) }, dismiss: dismiss, move: move, blur: dismiss)
                 .padding(.horizontal, 16)
                 .frame(height: Self.fieldHeight)
             Divider()
@@ -65,7 +68,7 @@ struct PaletteView: View {
                                     .onTapGesture {
                                         guard item.enabled else { return }
                                         selected = index
-                                        run()
+                                        run(withReturn: false)
                                     }
                             }
                         }
@@ -132,11 +135,11 @@ struct PaletteView: View {
         selected = index
     }
 
-    private func run() {
+    private func run(withReturn: Bool) {
         guard items.indices.contains(selected), items[selected].enabled else { return }
         let item = items[selected]
         dismissForAction()
-        item.action()
+        item.choose(withReturn: withReturn)
         if item.restoresEditor { restoreEditor() }
     }
 }

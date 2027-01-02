@@ -286,7 +286,7 @@ final class MemosUITests: XCTestCase {
         expectClipboard { $0.hasPrefix("Docs") && !$0.contains("](") }
     }
 
-    func testExistingMemoSelectionReadsUntilClickAndNewMemoComposes() throws {
+    func testAClickedMemoReadsAndOneChosenWithReturnOrNewComposes() throws {
         let fixture = try launchMemos()
         let app = fixture.app
         let editor = app.webViews.textViews.firstMatch
@@ -316,11 +316,26 @@ final class MemosUITests: XCTestCase {
         app.typeKey("p", modifierFlags: .command)
         let search = app.textFields["Search memos…"]
         XCTAssertTrue(search.waitForExistence(timeout: 5), app.debugDescription)
-        app.typeText(first)
-        app.typeKey(.return, modifierFlags: [])
+        app.typeText("Second")
+        let result = app.staticTexts["Second reading memo"].firstMatch
+        XCTAssertTrue(result.waitForExistence(timeout: 5), app.debugDescription)
+        result.click()
+        expectText("Second reading memo", in: editor)
+        let clicked = editor.value as? String
         app.typeKey("q", modifierFlags: [])
-        XCTAssertEqual(editor.value as? String, afterClick)
-        attach(app, name: "Existing memo selections remain in reading")
+        XCTAssertEqual(editor.value as? String, clicked)
+        attach(app, name: "A memo clicked in Browse opens for reading")
+        app.typeKey("p", modifierFlags: .command)
+        XCTAssertTrue(search.waitForExistence(timeout: 5), app.debugDescription)
+        app.typeText("reading")
+        app.typeKey(.downArrow, modifierFlags: [])
+        app.typeKey(.upArrow, modifierFlags: [])
+        app.typeText(" memo after click")
+        XCTAssertEqual(search.value as? String, "reading memo after click")
+        app.typeKey(.return, modifierFlags: [])
+        app.typeText("Typed at once. ")
+        expectText("Typed at once. " + first, in: editor)
+        attach(app, name: "A memo chosen with Return is ready to type in")
         app.typeKey("n", modifierFlags: .command)
         app.typeText("New memo composes immediately")
         expectText("New memo composes immediately", in: editor)

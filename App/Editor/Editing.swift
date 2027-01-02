@@ -30,7 +30,10 @@ protocol Editing: AnyObject {
     func format(_ command: FormatCommand, argument: String?)
     func moveBlock(up: Bool)
     func releaseFocus()
-    func focus()
+    // Holds the keys typed before a chosen memo is shown, until it takes the focus.
+    func prepareFocus()
+    func cancelPreparedFocus()
+    func focus(atStart: Bool)
     func find(_ text: String, direction: Int)
     func setFindInset(_ height: Double)
     func insertPaths(_ paths: [String], at point: CGPoint)
@@ -52,6 +55,10 @@ protocol Editing: AnyObject {
     func writePDF(to url: URL) async throws -> PDFExport
 
     var contentView: NSView { get }
+}
+
+extension Editing {
+    func focus() { focus(atStart: false) }
 }
 
 struct PortableMemo {

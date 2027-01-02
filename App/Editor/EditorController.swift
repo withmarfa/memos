@@ -75,6 +75,8 @@ final class EditorController: NSObject, Editing {
 
     @ObservationIgnored private var pendingMarkdown: String?
     @ObservationIgnored private var wantsFocus = false
+    @ObservationIgnored private var wantsStart = false
+    @ObservationIgnored private var preparingFocus = false
     @ObservationIgnored private let pendingFocusInput = PendingInputResponder()
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var refreshPreviousGeneration: Int?
@@ -154,7 +156,10 @@ final class EditorController: NSObject, Editing {
     func reload(_ markdown: String) { replace(markdown, keepingCaret: true) }
 
     private func replace(_ markdown: String, keepingCaret: Bool) {
-        if !keepingCaret { wantsFocus = false; pendingFocusInput.discardEvents() }
+        if !keepingCaret {
+            wantsFocus = false
+            if !preparingFocus { dropPendingInput() }
+        }
         refreshPreviousGeneration = nil
         refreshChanges.removeAll()
         refreshCounts.removeAll()
@@ -187,8 +192,8 @@ final class EditorController: NSObject, Editing {
                 self.setFindInset(self.findInset)
                 if keepingCaret, self.webView.ownsFirstResponder(in: self.webView.window) { self.acceptsInput = true }
                 if self.wantsFocus {
-                    if self.webView.window?.firstResponder === self.pendingFocusInput { self.focus() }
-                    else { self.wantsFocus = false; self.pendingFocusInput.discardEvents() }
+                    if self.webView.window?.firstResponder === self.pendingFocusInput { self.focus(atStart: self.wantsStart) }
+                    else { self.wantsFocus = false; self.dropPendingInput() }
                 }
             } catch {
                 if self.generation == expectedGeneration, self.documentID == expectedDocumentID { self.failure = error }
@@ -210,30 +215,54 @@ final class EditorController: NSObject, Editing {
     func releaseFocus() {
         diagnostics?.record(.blur, operation: .blur, generation: generation)
         wantsFocus = false
+        preparingFocus = false
         acceptsInput = false
-        pendingFocusInput.discardEvents()
+        dropPendingInput()
         if pageReady { call("blur", String(generation)) }
         guard let window = webView.window, let responder = window.firstResponder as? NSView,
               responder === webView || responder.isDescendant(of: webView) else { return }
         window.makeFirstResponder(nil)
     }
 
-    func focus() {
+    private func dropPendingInput() {
+        pendingFocusInput.discardEvents()
+        guard let window = webView.window, window.firstResponder === pendingFocusInput else { return }
+        window.makeFirstResponder(nil)
+    }
+
+    func prepareFocus() {
+        releaseFocus()
+        guard allowsFocus, let window = webView.window, window.isKeyWindow else { return }
+        preparingFocus = true
+        window.makeFirstResponder(pendingFocusInput)
+    }
+
+    func cancelPreparedFocus() {
+        guard preparingFocus else { return }
+        preparingFocus = false
+        dropPendingInput()
+    }
+
+    func focus(atStart: Bool) {
         diagnostics?.record(.focus, operation: .focus, generation: generation)
-        guard allowsFocus, let window = webView.window, window.isKeyWindow else {
+        let prepared = preparingFocus
+        preparingFocus = false
+        guard allowsFocus, let window = webView.window, window.isKeyWindow,
+              !prepared || window.firstResponder === pendingFocusInput else {
             wantsFocus = false
-            pendingFocusInput.discardEvents()
+            dropPendingInput()
             return
         }
         guard isReady else {
             wantsFocus = true
+            wantsStart = atStart
             window.makeFirstResponder(pendingFocusInput)
             return
         }
         wantsFocus = false
         let buffering = window.firstResponder === pendingFocusInput
         if !buffering { window.makeFirstResponder(webView) }
-        call("focus", String(generation)) { [weak self, weak window] in
+        call("focus", String(generation), String(atStart)) { [weak self, weak window] in
             guard let self, let window, self.allowsFocus, window.isKeyWindow,
                   window.firstResponder === self.pendingFocusInput || self.webView.ownsFirstResponder(in: window) else { return }
             window.makeFirstResponder(self.webView)

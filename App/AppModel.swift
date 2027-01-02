@@ -462,14 +462,27 @@ final class AppModel {
         }
     }
 
-    func open(_ id: Memo.ID, recording: Bool = true) async {
-        editor.releaseFocus()
+    // Takes the keyboard before the task starts, so a letter typed straight after Return isn't lost.
+    func compose(_ open: @escaping () async -> Void) {
+        editor.prepareFocus()
+        Task {
+            await open()
+            editor.cancelPreparedFocus()
+        }
+    }
+
+    func open(_ id: Memo.ID, recording: Bool = true, composing: Bool = false) async {
+        if !composing { editor.releaseFocus() }
         showWindowIfHidden()
-        guard id != current?.id else { return }
+        guard id != current?.id else {
+            if composing { editor.focus() }
+            return
+        }
         guard !convertingStorage, await flush() else { return }
         do {
             guard let memo = try await store.get(id) else { return }
             show(memo, recording: recording)
+            if composing { editor.focus(atStart: true) }
         } catch {
             report(error)
         }
@@ -969,14 +982,14 @@ final class AppModel {
         window.collectionBehavior = behavior
     }
 
-    func goBack() async {
+    func goBack(composing: Bool = false) async {
         guard let id = history.back() else { return }
-        await open(id, recording: false)
+        await open(id, recording: false, composing: composing)
     }
 
-    func goForward() async {
+    func goForward(composing: Bool = false) async {
         guard let id = history.forward() else { return }
-        await open(id, recording: false)
+        await open(id, recording: false, composing: composing)
     }
 
     @discardableResult

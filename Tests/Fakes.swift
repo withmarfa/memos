@@ -73,7 +73,14 @@ final class FakeEditor: Editing {
     func format(_ command: FormatCommand, argument: String?) {}
     func moveBlock(up: Bool) {}
     func releaseFocus() {}
-    func focus() { if allowsFocus { focusCount += 1 } }
+    func prepareFocus() {}
+    func cancelPreparedFocus() {}
+    private(set) var focusedAtStart = false
+    func focus(atStart: Bool) {
+        guard allowsFocus else { return }
+        focusCount += 1
+        focusedAtStart = atStart
+    }
     private(set) var searches: [String] = []
     func find(_ text: String, direction: Int) { searches.append(text); searchDirections.append(direction) }
     func setFindInset(_ height: Double) { findInset = height }

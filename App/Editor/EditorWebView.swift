@@ -7,7 +7,11 @@ final class EditorWebView: WKWebView {
     var onInputActivity: () -> Void = {}
     var onFocusActivity: (Bool) -> Void = { _ in }
 
+    private var pressedKey: UInt16?
+
     override func keyDown(with event: NSEvent) {
+        // A Return held since it chose a memo would type empty lines into it.
+        if !event.isARepeat { pressedKey = event.keyCode } else if event.keyCode != pressedKey { return }
         onInputActivity()
         super.keyDown(with: event)
     }
@@ -20,7 +24,10 @@ final class EditorWebView: WKWebView {
 
     override func resignFirstResponder() -> Bool {
         let accepted = super.resignFirstResponder()
-        if accepted { onFocusActivity(false) }
+        if accepted {
+            pressedKey = nil
+            onFocusActivity(false)
+        }
         return accepted
     }
 

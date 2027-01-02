@@ -320,7 +320,7 @@ struct OverlayFocusTests {
         let query = Query()
         var events: [String] = []
         let item = PaletteItem(id: "action", title: "Action", restoresEditor: restoresEditor,
-                               action: { events.append("action") })
+                               returnAction: { events.append("return") }, action: { events.append("click") })
         let host = NSHostingView(rootView: PaletteView(
             placeholder: "Commands", items: [item], query: query.binding, isCurrent: { true },
             dismiss: { events.append("escape") }, dismissForAction: { events.append("dismiss") },
@@ -334,7 +334,7 @@ struct OverlayFocusTests {
         let editor = try #require(field.currentEditor() as? NSTextView)
         let coordinator = try #require(field.delegate as? OverlaySearchField.Coordinator)
         #expect(coordinator.control(field, textView: editor, doCommandBy: #selector(NSResponder.insertNewline(_:))))
-        #expect(events == (restoresEditor ? ["dismiss", "action", "restore"] : ["dismiss", "action"]))
+        #expect(events == (restoresEditor ? ["dismiss", "return", "restore"] : ["dismiss", "return"]))
     }
 
     @Test func commandsRouteOnlyWhileOverlayOwnsFocus() {
