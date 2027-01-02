@@ -32,11 +32,19 @@ final class AppModel {
                 editor.find("")
                 editor.setFindInset(0)
             }
+            if overlay == .find { layOutFindBar() }
         }
     }
     var findText = ""
     var replacementText = ""
-    var showingReplacement = false
+    var showingReplacement = false {
+        didSet { if showingReplacement { layOutFindBar() } }
+    }
+
+    // A click already waiting when the bar opens is handled before SwiftUI's next update, so without this it
+    // would reach the memo where the bar is about to stand.
+    private func layOutFindBar() { window?.contentView?.layoutSubtreeIfNeeded() }
+
     var storageStatus: StorageStatus?
     var marfaStatus: MarfaStatus?
     var convertingStorage = false
